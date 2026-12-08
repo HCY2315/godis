@@ -9,6 +9,7 @@
 package connection
 
 import (
+	"bufio"
 	"net"
 	"sync"
 	"time"
@@ -31,6 +32,10 @@ const (
 // 用途：把“底层网络连接 conn”和“本次会话的所有状态”打包在一起。
 type Connection struct {
 	conn net.Conn // 底层网络连接（std 为 *net.TCPConn，gnet 为 gnet.Conn）
+
+	// writer —— 输出缓冲。把「每条回复一次 write syscall」合并为「一批回复一次 write」，
+	// 是提升吞吐的关键（压测中 syscall 曾占 CPU 的 50%）。由 Flush 决定真正落网时机。
+	writer *bufio.Writer
 
 	// sendingData —— 用途：优雅关闭时等待“正在发送的数据”发送完，避免半包。
 	sendingData wait.Wait
@@ -69,10 +74,13 @@ func (c *Connection) RemoteAddr() string {
 
 // Close —— 用途：断开连接。先等待未发完的数据（最多 10s），再重置会话状态并归还对象池。
 func (c *Connection) Close() error {
+	// 先把缓冲区里剩余的回复刷出去，否则客户端可能收不到最后一批响应
+	_ = c.Flush()
 	c.sendingData.WaitWithTimeout(10 * time.Second)
 	if c.conn != nil { // 测试时可能是 fake conn
 		_ = c.conn.Close()
 	}
+	c.writer = nil
 	// 重置全部会话状态，保证对象被复用时是干净的
 	c.subs = nil
 	c.password = ""
@@ -90,15 +98,17 @@ func NewConn(conn net.Conn) *Connection {
 	if !ok {
 		logger.Error("connection pool make wrong type")
 		return &Connection{
-			conn: conn,
+			conn:   conn,
+			writer: bufio.NewWriterSize(conn, 16*1024),
 		}
 	}
 	c.conn = conn
+	c.writer = bufio.NewWriterSize(conn, 16*1024)
 	return c
 }
 
-// Write —— 用途：把响应写回客户端。用 sendingData 计数标记“正在发送”，
-// 让 Close 能等待发送完成，避免客户端收到半截响应。
+// Write —— 用途：把响应写入输出缓冲。真正落网由 Flush 触发（批量发送），
+// 用 sendingData 计数标记“正在发送”，让 Close 能等待发送完成。
 func (c *Connection) Write(b []byte) (int, error) {
 	if len(b) == 0 {
 		return 0, nil
@@ -108,7 +118,19 @@ func (c *Connection) Write(b []byte) (int, error) {
 		c.sendingData.Done()
 	}()
 
+	if c.writer != nil {
+		return c.writer.Write(b)
+	}
 	return c.conn.Write(b)
+}
+
+// Flush 把输出缓冲中的数据真正写到连接上。
+// 调用时机：一批命令处理完（没有更多待处理请求）时，或关闭连接前。
+func (c *Connection) Flush() error {
+	if c.writer == nil {
+		return nil
+	}
+	return c.writer.Flush()
 }
 
 func (c *Connection) Name() string {
