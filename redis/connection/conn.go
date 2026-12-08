@@ -13,6 +13,7 @@ import (
 	"io"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/hdt3213/godis/lib/logger"
@@ -40,6 +41,9 @@ type Connection struct {
 	// writeMu —— 保护 writer。bufio.Writer 不是并发安全的，而回复可能来自
 	// 命令处理协程（Handle）与发布订阅推送（publisher）两个来源，必须串行化。
 	writeMu sync.Mutex
+	// closed —— 关闭标志（原子）。Close 可能被「连接处理」与「服务关闭」两条路径
+	// 并发调用，必须保证只执行一次，否则会重复归还对象池、造成连接对象被复用冲突。
+	closed int32
 
 	// sendingData —— 用途：优雅关闭时等待“正在发送的数据”发送完，避免半包。
 	sendingData wait.Wait
@@ -78,6 +82,10 @@ func (c *Connection) RemoteAddr() string {
 
 // Close —— 用途：断开连接。先等待未发完的数据（最多 10s），再重置会话状态并归还对象池。
 func (c *Connection) Close() error {
+	// 幂等：只允许第一个调用者真正执行关闭逻辑
+	if !atomic.CompareAndSwapInt32(&c.closed, 0, 1) {
+		return nil
+	}
 	// 先把缓冲区里剩余的回复刷出去，否则客户端可能收不到最后一批响应。
 	// 用写锁与并发的 Write/Flush 串行化，避免 bufio.Writer 竞争。
 	c.writeMu.Lock()
@@ -114,6 +122,7 @@ func NewConn(conn net.Conn) *Connection {
 	}
 	c.conn = conn
 	c.writer = bufio.NewWriterSize(conn, 16*1024)
+	atomic.StoreInt32(&c.closed, 0) // 复用时重置关闭标志
 	return c
 }
 
