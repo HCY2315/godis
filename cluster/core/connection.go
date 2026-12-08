@@ -56,7 +56,10 @@ var connectionPoolConfig = pool.Config{
 
 func NewFactory() ConnectionFactory {
 	return &defaultClientFactory{
-		nodeConnections: dict.MakeSimple(),
+		// 必须用并发字典：BorrowPeerClient 会被多个命令处理协程并发调用，
+		// 用非并发安全的 SimpleDict 会产生数据竞争、重复创建连接池，
+		// 进而泄漏大量 TCP 连接（压测中表现为连接数打满 maxclients）。
+		nodeConnections: dict.MakeConcurrent(1),
 	}
 }
 
