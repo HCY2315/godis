@@ -59,10 +59,12 @@ func Serve(addr string, handler *Handler) error {
 	}, handler)
 }
 
-// closeClient —— 用途：连接关闭时的统一清理：关连接、通知 db、从活跃集合移除。
+// closeClient —— 用途：连接关闭时的统一清理：通知 db（先退订）→ 关连接 → 从活跃集合移除。
 func (h *Handler) closeClient(client *connection.Connection) {
-	_ = client.Close()
+	// 先让 db 做清理（如发布订阅退订），此时连接状态仍然有效；
+	// 再关闭连接。顺序颠倒会让 AfterClientClose 读到已被重置的状态。
 	h.db.AfterClientClose(client)
+	_ = client.Close()
 	h.activeConn.Delete(client)
 }
 

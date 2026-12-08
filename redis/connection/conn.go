@@ -80,7 +80,9 @@ func (c *Connection) RemoteAddr() string {
 	return c.conn.RemoteAddr().String()
 }
 
-// Close —— 用途：断开连接。先等待未发完的数据（最多 10s），再重置会话状态并归还对象池。
+// Close —— 用途：断开连接。先等待未发完的数据（最多 10s），再归还对象池。
+// 注意：会话状态的重置放在 NewConn 取用对象时做，避免 Close 与「仍在读取状态」
+// 的其它协程（如 AfterClientClose 退订）产生数据竞争。
 func (c *Connection) Close() error {
 	// 幂等：只允许第一个调用者真正执行关闭逻辑
 	if !atomic.CompareAndSwapInt32(&c.closed, 0, 1) {
@@ -99,13 +101,6 @@ func (c *Connection) Close() error {
 	if c.conn != nil { // 测试时可能是 fake conn
 		_ = c.conn.Close()
 	}
-	// 重置全部会话状态，保证对象被复用时是干净的
-	c.subs = nil
-	c.password = ""
-	c.queue = nil
-	c.watching = nil
-	c.txErrors = nil
-	c.selectedDB = 0
 	connPool.Put(c) // 归还对象池
 	return nil
 }
@@ -123,6 +118,14 @@ func NewConn(conn net.Conn) *Connection {
 	c.conn = conn
 	c.writer = bufio.NewWriterSize(conn, 16*1024)
 	atomic.StoreInt32(&c.closed, 0) // 复用时重置关闭标志
+	// 在这里重置会话状态（对象此时独占，无并发访问），
+	// 而不是在 Close 里重置 —— 避免与仍在读取状态的协程竞争。
+	c.subs = nil
+	c.password = ""
+	c.queue = nil
+	c.watching = nil
+	c.txErrors = nil
+	c.selectedDB = 0
 	return c
 }
 
@@ -190,11 +193,15 @@ func (c *Connection) UnSubscribe(channel string) {
 
 // SubsCount returns the number of subscribing channels
 func (c *Connection) SubsCount() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	return len(c.subs)
 }
 
 // GetChannels returns all subscribing channels
 func (c *Connection) GetChannels() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	if c.subs == nil {
 		return make([]string, 0)
 	}
