@@ -459,3 +459,69 @@ $ go run reploffset 127.0.0.1:7401 127.0.0.1:7402
 - rebalance 迁移期间的写入成功率；
 - 长时间运行的 goroutine / 内存泄漏检测。
 
+---
+
+## 13. 生产化改造（v1.2）
+
+本轮以「修问题 + 补齐生产化短板」为目标，并通过真实 3 节点集群做了故障转移压测。
+
+### 13.1 修复的缺陷清单
+
+| # | 缺陷 | 影响 | 修复 |
+|---|---|---|---|
+| 1 | 集群未注册 `slaveof` | 故障转移必然失败（unknown command） | `node_manager.go` 注册 |
+| 2 | 集群未注册 `replconf` / `psync` | 从节点无法完成复制握手 | 同上，统一委托给 db |
+| 3 | 以副本身份加入后不启动复制 | 副本永远空转、offset=0 | 加入成功后显式 `SlaveOf` |
+| 4 | 集群 + `appendonly no` 时 persister 为 nil | 主节点全量同步时 panic | 集群模式自动启用 persister |
+| 5 | `addAof` 用 `AppendOnly` 标志判断 | **写入既不落 AOF、也不进复制 backlog**（复制形同虚设） | 改为判断 `persister != nil` |
+| 6 | leader 从不发心跳、新 leader 心跳表为空 | leader 兼任主节点时宕机无法触发 failover | `seedHeartbeats` + leader 自刷新 |
+| 7 | 故障转移固定取 `Slaves[0]` | 可能提升最落后副本，丢数据更多 | 按 `repl_offset` 选最优 |
+| 8 | 心跳判断写成 `lastTime.Second()==0` | 每分钟误判一次 | 改为 `IsZero()`；并修正 RLock→Lock |
+| 9 | 连接池 finalizer 断言成值类型 | 被淘汰连接**从不关闭** → 连接泄漏打满 maxclients | 断言改为 `*client.Client` |
+| 10 | `nodeConnections` 用非并发字典 | 并发下重复建池、连接泄漏 | 改用 `dict.MakeConcurrent` |
+| 11 | `tcp.ClientCounter++` 非原子 | 与原子读写构成数据竞争 | 改为 `atomic.AddInt32` |
+| 12 | AOF 重写 tmp 未 fsync、且可能跨设备 rename | 断电可能得到空 AOF / EXDEV | tmp 放同目录 + `Sync()` + fsync 目录 |
+| 13 | 缺 `appendfilename` 直接 panic | 启动崩溃 | 回退默认名并告警 |
+| 14 | `maxclients` 配置不生效 | 连接数无上限 | accept 路径真正校验（std + gnet） |
+| 15 | 无内存上限 | OOM 风险 | `maxmemory` + noeviction 拒绝写 |
+| 16 | 无脑裂防护 | 分区期间旧主继续写 → 丢数据 | `cluster-fencing-timeout` 写屏障 |
+| 17 | `boltdb/bolt v1.3.1` 在 `-race` 下 checkptr 崩溃 | 无法做竞态检测 | 升级 `raft-boltdb/v2` + `bbolt` |
+
+### 13.2 故障转移压测（3 节点）
+
+拓扑：f1（master + raft leader）、f2（f1 的副本）、f3（另一个分片主）。
+
+| 步骤 | 结果 |
+|---|---|
+| 写入 20000 key 到 f1 | 20000 成功，0 错误 |
+| 副本同步进度 | `replOffset = 1,428,664`（与 AOF 大小一致，**完全追平**） |
+| `kill -9` f1 | — |
+| 故障转移耗时 | **约 13 秒**（raft 选举 + 10s 心跳超时） |
+| 新主选择 | f2，`replOffset=1428664`（选中最新的副本） |
+| **数据校验（经新主 7402）** | **20000/20000 存活，丢失 0（100%）** |
+| 数据校验（经 7403） | 20000/20000，路由正确 |
+
+对比改造前（同样场景）：**仅 10.7% 存活**。修复前后差异主要来自 #4/#5/#7。
+
+### 13.3 新增配置项
+
+| 配置 | 默认 | 说明 |
+|---|---|---|
+| `maxmemory` | 0 | 字节；超限后拒绝写命令（noeviction）。注意基于 `HeapAlloc`，偏保守 |
+| `cluster-fencing-timeout` | 0 | 秒；>0 时启用写屏障，失联超过该时长则拒绝写 |
+
+> 建议生产配置：`appendonly yes`、`appendfsync everysec`、`maxmemory` 按内存 70% 设置、
+> `cluster-fencing-timeout 30`。
+
+### 13.4 已知局限（下一轮）
+
+| 项 | 说明 |
+|---|---|
+| `maxmemory` 精度 | 用 `runtime.MemStats.HeapAlloc`，含运行时开销；应改为数据集字节计数 |
+| 写屏障默认关闭 | 需显式配置才生效；且依赖心跳，脑裂检测窗口 = fencing 超时 |
+| 复制仍为异步 | 已能追平，但主节点在「写入后、发送前」崩溃仍会丢尾部；需 `WAIT` / quorum |
+| 连接池 | 修复了泄漏，但仍是 `MaxActive=16 / MaxIdle=1` 的简单实现，可考虑按 peer 动态调整 |
+| TCC 状态未持久化 | 协调者崩溃仍可能留下中间态 |
+| 测试环境依赖 | `TestClient` 等仍依赖本机 6379；`cluster` 的 `-race` 已修复 |
+
+
