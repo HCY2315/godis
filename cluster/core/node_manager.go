@@ -47,9 +47,21 @@ import (
 const joinClusterCommand = "cluster.join"
 const migrationChangeRouteCommand = "cluster.migration.changeroute"
 
+// slaveofCommand 是复制控制命令。集群模式下也必须注册，
+// 否则故障转移时向新主发送的 "slaveof no one" 会得到
+// "unknown command 'slaveof', or not supported in cluster mode"，导致转移失败。
+const slaveofCommand = "slaveof"
+
 func init() {
 	RegisterCmd(joinClusterCommand, execJoin)
 	RegisterCmd(migrationChangeRouteCommand, execMigrationChangeRoute)
+	RegisterCmd(slaveofCommand, execSlaveOf)
+}
+
+// execSlaveOf 把 slaveof 委托给本地存储引擎执行（复制控制命令不走 slot 路由）。
+// 支持 "slaveof host port"（成为某节点的从）与 "slaveof no one"（升为主）。
+func execSlaveOf(cluster *Cluster, c redis.Connection, cmdLine CmdLine) redis.Reply {
+	return cluster.db.Exec(c, cmdLine)
 }
 
 // execJoin handles cluster-join command as raft leader

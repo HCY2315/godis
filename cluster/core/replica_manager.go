@@ -82,6 +82,10 @@ func execHeartbeat(cluster *Cluster, c redis.Connection, cmdLine CmdLine) redis.
 }
 
 func (cluster *Cluster) sendHearbeat() {
+	// 尚未选出 leader（选举期间）时跳过，避免 "dial tcp: missing address"
+	if cluster.raftNode.GetLeaderRedisAddress() == "" {
+		return
+	}
 	leaderConn, err := cluster.BorrowLeaderClient()
 	if err != nil {
 		logger.Error(err)

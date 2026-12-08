@@ -146,6 +146,14 @@ func NewCluster(cfg *Config) (*Cluster, error) {
 			if err := protocol.Try2ErrorReply(result); err != nil {
 				return nil, err
 			}
+			// 关键：以副本身份加入时，raft 元数据里只记录了「谁是它的主」，
+			// 但本地不会自动开始复制。必须在这里真正执行一次 slaveof，
+			// 否则该节点会一直空转、replOffset 永远是 0（故障转移时也就无从比较数据新鲜度）。
+			if cfg.Master != "" {
+				if err := cluster.SlaveOf(cfg.Master); err != nil {
+					return nil, err
+				}
+			}
 		}
 	} else {
 		masterAddr := cluster.raftNode.FSM.GetMaster(cluster.SelfID())
