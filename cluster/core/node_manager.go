@@ -50,17 +50,26 @@ const migrationChangeRouteCommand = "cluster.migration.changeroute"
 // slaveofCommand 是复制控制命令。集群模式下也必须注册，
 // 否则故障转移时向新主发送的 "slaveof no one" 会得到
 // "unknown command 'slaveof', or not supported in cluster mode"，导致转移失败。
-const slaveofCommand = "slaveof"
+//
+// replconf / psync 同理：它们是主从复制握手协议的一部分，
+// 若不注册，从节点执行 slaveof 后会因 "unknown command 'replconf'" 而无法建立复制。
+const (
+	slaveofCommand  = "slaveof"
+	replconfCommand = "replconf"
+	psyncCommand    = "psync"
+)
 
 func init() {
 	RegisterCmd(joinClusterCommand, execJoin)
 	RegisterCmd(migrationChangeRouteCommand, execMigrationChangeRoute)
-	RegisterCmd(slaveofCommand, execSlaveOf)
+	RegisterCmd(slaveofCommand, execReplicationCommand)
+	RegisterCmd(replconfCommand, execReplicationCommand)
+	RegisterCmd(psyncCommand, execReplicationCommand)
 }
 
-// execSlaveOf 把 slaveof 委托给本地存储引擎执行（复制控制命令不走 slot 路由）。
-// 支持 "slaveof host port"（成为某节点的从）与 "slaveof no one"（升为主）。
-func execSlaveOf(cluster *Cluster, c redis.Connection, cmdLine CmdLine) redis.Reply {
+// execReplicationCommand 把复制控制命令（slaveof/replconf/psync）委托给本地存储引擎。
+// 这些命令属于节点间复制协议，不参与 slot 路由。
+func execReplicationCommand(cluster *Cluster, c redis.Connection, cmdLine CmdLine) redis.Reply {
 	return cluster.db.Exec(c, cmdLine)
 }
 
