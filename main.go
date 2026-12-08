@@ -36,8 +36,10 @@ var defaultProperties = &config.ServerProperties{
 	Bind:           "0.0.0.0",
 	Port:           6399,
 	AppendOnly:     false,
-	AppendFilename: "",
+	AppendFilename: "appendonly.aof",
+	AppendFsync:    "everysec",
 	MaxClients:     1000,
+	MaxMemory:      0,
 	RunID:          utils.RandString(40),
 }
 

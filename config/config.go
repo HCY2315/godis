@@ -33,7 +33,8 @@ type ServerProperties struct {
 	Port         int    `cfg:"port"`          // 监听端口
 	Dir          string `cfg:"dir"`           // 工作目录（持久化文件、tmp 都放这）
 	AnnounceHost string `cfg:"announce-host"` // 对外宣告地址（NAT 场景用）
-	MaxClients   int    `cfg:"maxclients"`    // 最大客户端数（注意：当前实现未真正校验）
+	MaxClients   int    `cfg:"maxclients"`    // 最大客户端数（超出后新连接会被拒绝）
+	MaxMemory    int64  `cfg:"maxmemory"`     // 最大内存（字节，0=不限制）；超出后拒绝写命令（noeviction 语义）
 	RequirePass  string `cfg:"requirepass"`   // 访问密码
 	Databases    int    `cfg:"databases"`     // 库数量，默认 16
 
@@ -65,6 +66,10 @@ type ServerProperties struct {
 	RaftAdvertiseAddr string `cfg:"raft-advertise-address"`
 	// 以副本身份加入集群时，填主节点的 RedisAdvertiseAddr
 	MasterInCluster string `cfg:"master-in-cluster"`
+	// ClusterFencingTimeout 是「写屏障」超时（秒，0=关闭）。
+	// 开启后：节点若超过该时长没能联系上 raft leader，就认为可能已被隔离（脑裂），
+	// 自动降级为只读，拒绝写命令，避免旧主继续接受写入造成数据分叉。
+	ClusterFencingTimeout int `cfg:"cluster-fencing-timeout"`
 }
 
 var configFilePath string

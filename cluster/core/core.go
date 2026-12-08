@@ -13,6 +13,9 @@
 package core
 
 import (
+	"sync/atomic"
+	"time"
+
 	"github.com/hdt3213/godis/cluster/raft"
 	"github.com/hdt3213/godis/config"
 	dbimpl "github.com/hdt3213/godis/database"
@@ -41,7 +44,15 @@ type Cluster struct {
 	// 路由实现可注入（测试时替换）；默认见 defaultGetSlotImpl / defaultPickNodeImpl
 	getSlotImpl  func(key string) uint32
 	pickNodeImpl func(slotID uint32) string
-	id_          string // 仅测试用
+	// getReplOffsetImpl 查询节点复制进度；可注入以便测试选主逻辑
+	getReplOffsetImpl func(addr string) (int64, error)
+	id_               string // 仅测试用
+
+	// lastLeaderContact 最近一次成功联系到 raft leader 的时间（UnixNano，原子访问）。
+	// 写屏障（fencing）用它判断本节点是否可能已被网络隔离。
+	lastLeaderContact int64
+	// fencingTimeout 写屏障超时；<=0 表示关闭写屏障。
+	fencingTimeout time.Duration
 
 	// 慢日志
 	slogLogger *dbimpl.SlowLogger
@@ -97,6 +108,13 @@ func NewCluster(cfg *Config) (*Cluster, error) {
 	cluster.getSlotImpl = func(key string) uint32 {
 		return defaultGetSlotImpl(cluster, key)
 	}
+	cluster.getReplOffsetImpl = func(addr string) (int64, error) {
+		return cluster.queryReplicationOffset(addr)
+	}
+	// 写屏障：从配置读取超时，并记录启动时间作为初始「最近联系时间」，
+	// 避免刚启动就被误判为失联。
+	cluster.fencingTimeout = time.Duration(config.Properties.ClusterFencingTimeout) * time.Second
+	atomic.StoreInt64(&cluster.lastLeaderContact, time.Now().UnixNano())
 	cluster.injectInsertCallback()
 	cluster.injectDeleteCallback()
 	cluster.registerOnFailover()

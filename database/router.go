@@ -88,6 +88,19 @@ func isReadOnlyCommand(name string) bool {
 	return cmd.flags&flagReadOnly > 0
 }
 
+// IsWriteCommand 判断一条命令是否为「写命令」（会修改数据）。
+//
+// 用途：集群写屏障（fencing）、maxmemory 保护等需要在「执行前」拦截写命令的场景。
+// 未知命令返回 false（交由正常流程报 unknown command）。
+func IsWriteCommand(name string) bool {
+	name = strings.ToLower(name)
+	cmd := cmdTable[name]
+	if cmd == nil {
+		return false
+	}
+	return cmd.flags&flagReadOnly == 0
+}
+
 func (cmd *command) toDescReply() redis.Reply {
 	args := make([]redis.Reply, 0, 6)
 	args = append(args,

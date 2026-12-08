@@ -71,6 +71,11 @@ func (cluster *Cluster) Exec(c redis.Connection, cmdLine [][]byte) (result redis
 	if !isAuthenticated(c) {
 		return protocol.MakeErrReply("NOAUTH Authentication required")
 	}
+	// 写屏障：若本节点可能已被隔离（长时间联系不上 raft leader），拒绝写命令，
+	// 防止旧主继续接受写入造成脑裂/数据分叉。
+	if errReply := cluster.checkFencing(cmdName); errReply != nil {
+		return errReply
+	}
 	cmdFunc, ok := commands[cmdName]
 	if !ok {
 		return protocol.MakeErrReply("ERR unknown command '" + cmdName + "', or not supported in cluster mode")

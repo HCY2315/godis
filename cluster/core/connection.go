@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"time"
 
 	"github.com/hdt3213/godis/config"
 	"github.com/hdt3213/godis/datastruct/dict"
@@ -136,9 +137,14 @@ func (s *tcpStream) Close() error {
 	return s.conn.Close()
 }
 
+// peerDialTimeout 是集群节点间建连的超时时间。
+// 原实现用 net.Dial 无超时，对端不可达时会阻塞到 OS 的 TCP 超时（可能数分钟）。
+const peerDialTimeout = 5 * time.Second
+
 func (factory *defaultClientFactory) NewStream(peerAddr string, cmdLine CmdLine) (peerStream, error) {
 	// todo: reuse connection
-	conn, err := net.Dial("tcp", peerAddr)
+	// 建连加超时，避免对端不可达时长时间阻塞
+	conn, err := net.DialTimeout("tcp", peerAddr, peerDialTimeout)
 	if err != nil {
 		return nil, fmt.Errorf("connect with %s failed: %v", peerAddr, err)
 	}

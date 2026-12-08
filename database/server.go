@@ -43,6 +43,11 @@ type Server struct {
 
 	// slogLogger —— 命名含义：slow log，慢命令记录器。
 	slogLogger *SlowLogger
+
+	// closeChan 用于通知后台任务（如内存采样）退出
+	closeChan chan struct{}
+	// memoryOverLimit 为 1 表示当前内存已超过 maxmemory，应拒绝写命令（原子访问）
+	memoryOverLimit int32
 }
 
 func fileExists(filename string) bool {
@@ -78,6 +83,12 @@ func NewStandaloneServer() *Server {
 	// 这里做两件事：1) 若已有 AOF 文件，先重放它加载历史数据；2) 把每个 DB 的写命令接到 AOF。
 	validAof := false // 记录“AOF 文件是否已存在”，用于决定要不要再读 RDB
 	if config.Properties.AppendOnly {
+		// 兜底：开启了 AOF 但没配置文件名时，使用默认名，
+		// 避免打开空路径导致 panic（原实现会 panic: open : no such file or directory）。
+		if config.Properties.AppendFilename == "" {
+			config.Properties.AppendFilename = "appendonly.aof"
+			logger.Warn("appendfilename is empty, fallback to 'appendonly.aof'")
+		}
 		// 文件已存在说明有历史数据可重放（首次启动则为新建）
 		validAof = fileExists(config.Properties.AppendFilename)
 		// NewPersister 第 3 个参数 load=true：构造时会立刻 LoadAof() 重放已有 AOF。
@@ -104,6 +115,12 @@ func NewStandaloneServer() *Server {
 	server.initMasterStatus()
 	server.startReplCron()
 	server.role = masterRole // The initialization process does not require atomicity
+
+	// 内存保护：配置了 maxmemory 才启动采样协程（noeviction：超限后拒绝写）
+	server.closeChan = make(chan struct{})
+	if config.Properties.MaxMemory > 0 {
+		go server.memoryCron()
+	}
 
 	// record slow log
 	server.slogLogger = NewSlowLogger(config.Properties.SlowLogMaxLen, config.Properties.SlowLogSlowerThan)
@@ -139,6 +156,11 @@ func (server *Server) Exec(c redis.Connection, cmdLine [][]byte) (result redis.R
 	}
 	if !isAuthenticated(c) {
 		return protocol.MakeErrReply("NOAUTH Authentication required")
+	}
+	// 内存保护（noeviction）：超过 maxmemory 时拒绝写命令，但放行读命令。
+	// 这样既能防止把进程撑到 OOM，又不会让监控/查询完全不可用。
+	if atomic.LoadInt32(&server.memoryOverLimit) == 1 && IsWriteCommand(cmdName) {
+		return protocol.MakeErrReply("OOM command not allowed when used memory > 'maxmemory'")
 	}
 	// info
 	if cmdName == "info" {
@@ -249,6 +271,14 @@ func (server *Server) AfterClientClose(c redis.Connection) {
 
 // Close graceful shutdown database
 func (server *Server) Close() {
+	// 通知后台任务退出（只关闭一次；closeChan 可能未初始化，需判空）
+	if server.closeChan != nil {
+		select {
+		case <-server.closeChan:
+		default:
+			close(server.closeChan)
+		}
+	}
 	// stop slaveStatus first
 	server.slaveStatus.close()
 	if server.persister != nil {

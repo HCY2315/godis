@@ -54,7 +54,8 @@ func MakeHandler() *Handler {
 // Serve —— 用途：把 Handler 挂到通用 tcp 服务器上并开始监听。
 func Serve(addr string, handler *Handler) error {
 	return tcp.ListenAndServeWithSignal(&tcp.Config{
-		Address: addr,
+		Address:    addr,
+		MaxConnect: uint32(config.Properties.MaxClients),
 	}, handler)
 }
 

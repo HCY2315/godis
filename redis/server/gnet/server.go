@@ -12,6 +12,7 @@ import (
 	"context"
 	"sync/atomic"
 
+	"github.com/hdt3213/godis/config"
 	"github.com/hdt3213/godis/interface/database"
 	"github.com/hdt3213/godis/interface/redis"
 	"github.com/hdt3213/godis/lib/logger"
@@ -54,6 +55,10 @@ func (s *GnetServer) OnBoot(eng gnet.Engine) (action gnet.Action) {
 // 所以能直接复用 godis 原来的 connection.NewConn，无需改动命令逻辑。
 // c.SetContext 把业务连接对象挂到该连接的上下文槽，供后续回调取回。
 func (s *GnetServer) OnOpen(c gnet.Conn) (out []byte, action gnet.Action) {
+	// 连接数上限保护：超过 maxclients 时直接关闭新连接
+	if limit := config.Properties.MaxClients; limit > 0 && int(atomic.LoadInt32(&s.connected)) >= limit {
+		return []byte("-ERR max number of clients reached\r\n"), gnet.Close
+	}
 	client := connection.NewConn(c)
 	c.SetContext(client)
 	atomic.AddInt32(&s.connected, 1)

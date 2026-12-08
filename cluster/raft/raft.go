@@ -20,7 +20,7 @@ import (
 	"time"
 
 	"github.com/hashicorp/raft"
-	raftboltdb "github.com/hashicorp/raft-boltdb"
+	raftboltdb "github.com/hashicorp/raft-boltdb/v2"
 )
 
 // Node —— 命名含义：本节点的 raft 实例及配套设施（日志、快照、传输、状态机）。

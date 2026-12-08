@@ -9,6 +9,7 @@ package aof
 import (
 	"io"
 	"os"
+	"path/filepath"
 	"strconv"
 
 	"github.com/hdt3213/godis/config"
@@ -78,7 +79,10 @@ func (persister *Persister) StartRewrite() (*RewriteCtx, error) {
 	filesize := fileInfo.Size()
 
 	// create tmp file
-	file, err := os.CreateTemp(config.GetTmpDir(), "*.aof")
+	// 注意：临时文件必须与目标 AOF 在「同一个目录/文件系统」下创建，
+	// 否则 os.Rename 可能因跨设备返回 EXDEV。原实现用 config.GetTmpDir()，
+	// 当 AOF 文件不在该目录时存在跨设备风险。
+	file, err := os.CreateTemp(filepath.Dir(persister.aofFilename), "*.aof")
 	if err != nil {
 		logger.Warn("tmp file create failed")
 		return nil, err
@@ -134,9 +138,22 @@ func (persister *Persister) FinishRewrite(ctx *RewriteCtx) {
 	}
 
 	// replace current aof file by tmp file
+	//
+	// 崩溃安全的三步（与 Redis 的 AOF 重写收尾一致）：
+	//   1. fsync(tmp)：确保新 AOF 的内容已经真正落盘（不只是写进页缓存）；
+	//   2. rename：原子地把新文件替换成正式 AOF 文件名；
+	//   3. fsync(dir)：确保「rename 这个目录项变更」也落盘。
+	// 若缺少第 1 步，断电后可能出现「文件名已换、内容却是空的/截断的」AOF。
+	if err := tmpFile.Sync(); err != nil {
+		logger.Warn("fsync tmp aof failed: " + err.Error())
+	}
 	_ = persister.aofFile.Close()
 	if err := os.Rename(tmpFile.Name(), persister.aofFilename); err != nil {
 		logger.Warn(err)
+	}
+	if dir, err := os.Open(filepath.Dir(persister.aofFilename)); err == nil {
+		_ = dir.Sync()
+		_ = dir.Close()
 	}
 	// reopen aof file for further write
 	aofFile, err := os.OpenFile(persister.aofFilename, os.O_APPEND|os.O_CREATE|os.O_RDWR, 0600)

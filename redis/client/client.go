@@ -52,11 +52,15 @@ type request struct {
 const (
 	chanSize = 256
 	maxWait  = 3 * time.Second
+	// dialTimeout 是建立 TCP 连接的超时时间。
+	// 原实现用 net.Dial 无超时，对端不可达时会阻塞到 OS 的 TCP 超时（可能数分钟），
+	// 在集群转发/主从重连场景下会拖慢故障恢复。
+	dialTimeout = 5 * time.Second
 )
 
 // MakeClient creates a new client
 func MakeClient(addr string) (*Client, error) {
-	conn, err := net.Dial("tcp", addr)
+	conn, err := net.DialTimeout("tcp", addr, dialTimeout)
 	if err != nil {
 		return nil, err
 	}
@@ -104,7 +108,7 @@ func (client *Client) reconnect() {
 	var conn net.Conn
 	for i := 0; i < 3; i++ {
 		var err error
-		conn, err = net.Dial("tcp", client.addr)
+		conn, err = net.DialTimeout("tcp", client.addr, dialTimeout)
 		if err != nil {
 			logger.Error("reconnect error: " + err.Error())
 			time.Sleep(time.Second)

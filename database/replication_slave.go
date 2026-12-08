@@ -168,11 +168,15 @@ func (server *Server) setupMaster() {
 	}
 }
 
+// masterDialTimeout 是从节点连 master 的建连超时时间。
+const masterDialTimeout = 5 * time.Second
+
 // connectWithMaster finishes handshake with master
 // returns: isFullReSync, error
 func (server *Server) connectWithMaster(configVersion int32) (bool, error) {
 	addr := server.slaveStatus.masterHost + ":" + strconv.Itoa(server.slaveStatus.masterPort)
-	conn, err := net.Dial("tcp", addr)
+	// 建连加超时，避免 master 不可达时握手一直阻塞
+	conn, err := net.DialTimeout("tcp", addr, masterDialTimeout)
 	if err != nil {
 		server.slaveOfNone() // abort
 		return false, errors.New("connect master failed " + err.Error())
@@ -478,4 +482,34 @@ func (server *Server) reconnectWithMaster() error {
 	server.slaveStatus.stopSlaveWithMutex()
 	go server.setupMaster()
 	return nil
+}
+
+// ReplicationOffset 返回本节点当前的复制进度（已应用的字节偏移量），单位字节。
+//
+// 语义：
+//   - 从节点：返回已从 master 接收并应用的 replOffset，反映「本节点的数据新到什么程度」；
+//   - 主节点/未配置主从：返回 backlog 的当前写入偏移，若尚未初始化则返回 -1。
+//
+// 集群在故障转移选主时，用它比较各从节点的数据新鲜度，
+// 避免提升一个落后太多、会丢数据的副本。
+//
+// 注意：这里刻意不在同一把锁里同时持有 slaveStatus 与 masterStatus 的锁，
+// 以免与其它路径的加锁顺序相反而造成死锁。
+func (server *Server) ReplicationOffset() int64 {
+	if server.slaveStatus != nil {
+		server.slaveStatus.mutex.Lock()
+		offset := server.slaveStatus.replOffset
+		server.slaveStatus.mutex.Unlock()
+		if offset > 0 {
+			return offset
+		}
+	}
+	if server.masterStatus != nil {
+		server.masterStatus.mu.RLock()
+		defer server.masterStatus.mu.RUnlock()
+		if server.masterStatus.backlog != nil {
+			return server.masterStatus.backlog.currentOffset
+		}
+	}
+	return -1
 }

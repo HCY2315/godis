@@ -1,0 +1,461 @@
+# Godis 集群设计文档
+
+> 版本：v1.1（含故障转移选主改造）
+> 适用代码：`cluster/`、`database/replication_*.go`
+> 阅读建议：先读「1. 总体架构」，再按你关心的环节跳到对应章节。
+
+---
+
+## 1. 定位与总体架构
+
+Godis 集群是一种 **服务端集群（Server-side Cluster）**：
+
+- 客户端可连接**任意节点**，由节点负责把命令路由到正确的节点；
+- 数据按 **slot 分片**，每个 slot 同一时间只归属一个主节点；
+- **元数据**（slot 归属、节点列表、迁移/故障转移事件）通过 **Raft** 复制，保证全集群一致；
+- **用户数据**不走 Raft，而是靠「分片 + 主从异步复制」；
+- 跨 slot 的多 key 操作通过 **TCC** 分布式事务保证原子性。
+
+### 1.1 总体架构图
+
+```
+                        ┌────────────────────────────────────┐
+                        │            客户端 (redis-cli)        │
+                        │      可连接任意节点，无需感知分片      │
+                        └───────────────┬────────────────────┘
+                                        │ RESP 协议
+                    ┌───────────────────┼───────────────────┐
+                    ▼                   ▼                   ▼
+        ┌──────────────────┐  ┌──────────────────┐  ┌──────────────────┐
+        │      Node A      │  │      Node B      │  │      Node C      │
+        │  (Raft Leader)   │  │   (Follower)     │  │   (Follower)     │
+        ├──────────────────┤  ├──────────────────┤  ├──────────────────┤
+        │ cluster.Cluster  │  │ cluster.Cluster  │  │ cluster.Cluster  │
+        │  ├─ Exec / Relay │  │  ├─ Exec / Relay │  │  ├─ Exec / Relay │
+        │  ├─ slotsManager │  │  ├─ slotsManager │  │  ├─ slotsManager │
+        │  ├─ replicaMgr   │  │  ├─ replicaMgr   │  │  ├─ replicaMgr   │
+        │  ├─ rebalanceMgr │  │  ├─ rebalanceMgr │  │  ├─ rebalanceMgr │
+        │  └─ TCC Manager  │  │  └─ TCC Manager  │  │  └─ TCC Manager  │
+        ├──────────────────┤  ├──────────────────┤  ├──────────────────┤
+        │   raft.Node+FSM  │◄─┤   raft.Node+FSM  │◄─┤   raft.Node+FSM  │
+        │  (只复制元数据)    │  │  (只复制元数据)    │  │  (只复制元数据)    │
+        ├──────────────────┤  ├──────────────────┤  ├──────────────────┤
+        │ database.Server  │  │ database.Server  │  │ database.Server  │
+        │  ├─ 16 个 DB     │  │  ├─ 16 个 DB     │  │  ├─ 16 个 DB     │
+        │  ├─ AOF / RDB    │  │  ├─ AOF / RDB    │  │  ├─ AOF / RDB    │
+        │  └─ 主从复制      │  │  └─ 主从复制      │  │  └─ 主从复制      │
+        └────────┬─────────┘  └────────┬─────────┘  └────────┬─────────┘
+                 │  slot 0~341        │  slot 342~682        │  slot 683~1023
+                 └────────────────────┴──────────────────────┘
+                        节点间内部命令（cluster.* / slaveof / psync）
+```
+
+### 1.2 与 Redis Cluster 的对比
+
+| 维度 | Godis | Redis Cluster |
+|---|---|---|
+| Slot 数量 | **1024** | 16384 |
+| Slot 计算 | CRC32 % 1024 | CRC16 % 16384 |
+| 元数据同步 | **Raft（强一致）** | Gossip（最终一致） |
+| 路由方式 | **服务端代理转发** | 客户端 MOVED/ASK 重定向 |
+| 数据复制 | 主从异步 | 主从异步 |
+| 跨节点事务 | TCC | 不支持（限同 slot） |
+| 故障转移选主 | **按复制 offset 选最优副本** | 按 configEpoch + offset 排名 |
+
+> 设计取舍：Raft 让拓扑变更更简单、更好推理；代理转发让客户端无需改造，
+> 代价是多一跳网络延迟。
+
+---
+
+## 2. 组件职责
+
+| 组件 | 文件 | 职责 |
+|---|---|---|
+| `Cluster` | `cluster/core/core.go` | 集群节点门面，实现 `database.DB` |
+| `raft.Node` / `FSM` | `cluster/raft/` | 元数据共识与状态机 |
+| `slotsManager` | `cluster/core/migration.go` | slot 状态、迁移中的 dirty key 记录 |
+| `rebalanceManager` | `cluster/core/node_manager.go` | slot 在节点间迁移 |
+| `replicaManager` | `cluster/core/replica_manager.go` | 主从心跳、故障检测与转移 |
+| `TransactionManager` | `cluster/core/tcc.go` | TCC 分布式事务 |
+| `ConnectionFactory` | `cluster/core/connection.go` | 节点间连接池与流式连接 |
+| `database.Server` | `database/` | 本地存储引擎（单机） |
+
+---
+
+## 3. 分片与路由
+
+### 3.1 Slot 计算
+
+```go
+// cluster/core/utils.go
+const SlotCount int = 1024
+
+func GetPartitionKey(key string) string {
+    // 支持 hashtag：{user1000}.name → user1000
+}
+
+func defaultGetSlotImpl(cluster *Cluster, key string) uint32 {
+    partitionKey := GetPartitionKey(key)
+    return crc32.ChecksumIEEE([]byte(partitionKey)) % uint32(SlotCount)
+}
+```
+
+**Hashtag 的作用**：让多个 key 强制落在同一 slot，从而使多 key 命令（`MSET`/`RENAME`）
+可以在单节点内完成，避免跨节点事务。
+
+### 3.2 命令路由流程
+
+```mermaid
+flowchart TD
+    A[客户端发送命令] --> B{解析命令}
+    B -->|auth/ping/info/slowlog| C[本地直接处理]
+    B -->|普通命令| D[按 key 计算 slot]
+    D --> E[PickNode: 查 raft FSM 的 Slot2Node]
+    E --> F{目标节点 == 本节点?}
+    F -->|是| G[本地 db.Exec]
+    F -->|否| H[Relay: 借出对端连接并转发]
+    H --> I[对端执行并返回结果]
+    G --> J[返回客户端]
+    I --> J
+```
+
+对应代码：
+
+```go
+// cluster/core/utils.go
+func (cluster *Cluster) Relay(peerId string, c redis.Connection, cmdLine [][]byte) redis.Reply {
+    if peerId == cluster.SelfID() {
+        return cluster.Exec(c, cmdLine)      // 本地执行
+    }
+    cli, err := cluster.connections.BorrowPeerClient(peerId)
+    ...
+    return cli.Send(cmdLine)                 // 转发给对端
+}
+```
+
+---
+
+## 4. 元数据与 Raft
+
+### 4.1 FSM 状态
+
+```go
+type FSM struct {
+    Node2Slot    map[string][]uint32       // 节点 -> slot 列表
+    Slot2Node    map[uint32]string         // slot -> 节点（路由核心表）
+    Migratings   map[string]*MigratingTask // 进行中的迁移
+    MasterSlaves map[string]*MasterSlave   // 主从关系
+    SlaveMasters map[string]string         // 从 -> 主
+    Failovers    map[string]*FailoverTask  // 故障转移任务
+}
+```
+
+### 4.2 事件类型
+
+| 事件 | 含义 | 产生时机 |
+|---|---|---|
+| `EventSeedStart` | 初始化集群（分配 slot） | 种子节点引导 |
+| `EventJoin` | 新节点加入 | `cluster.join` |
+| `EventStartMigrate` | 开始迁移 slot | `triggerMigrationTask` |
+| `EventFinishMigrate` | 迁移完成，切换路由 | `execMigrationChangeRoute` |
+| `EventFinishFailover` | 故障转移完成，切换路由 | `triggerFailover` |
+
+**关键点**：同一份 Raft 日志在每个节点重放出**相同**的 FSM 状态，
+这就是「全集群对拓扑认知一致」的来源。
+
+---
+
+## 5. 复制与故障转移
+
+### 5.1 主从复制（数据库层）
+
+```
+Master                                    Slave
+  │                                         │
+  │  写命令                                  │
+  ├─→ 追加到 backlog (replId, offset)         │
+  │                                         │
+  ├──── backlog 字节流（不等 ACK）───────────→│
+  │                                         ├─→ 应用命令，replOffset += n
+  │                                         │
+  │←──── REPLCONF ACK <offset>（周期性）──────┤
+  │                                         │
+  └─ 记录 slave.offset，用于增量同步判断      │
+```
+
+- **PSYNC**：全量同步发 RDB，增量同步发 backlog；
+- **异步**：主节点写完就回客户端，**不等从节点确认**；
+- 因此主节点宕机可能丢失「尚未传到从节点」的写入。
+
+### 5.2 故障检测
+
+- 非 Leader 节点每秒向 Leader 发送 `cluster.heartbeat <nodeId>`；
+- Leader 在 `doFailoverCheck` 中检查 `masterHeartbeats`，
+  超过 **`followerTimeout = 10s`** 未心跳则判定主节点失联。
+
+### 5.3 故障转移时序（本次改造后）
+
+```mermaid
+sequenceDiagram
+    participant L as Raft Leader
+    participant S1 as Slave-1
+    participant S2 as Slave-2
+    participant R as Raft Group
+    participant O as 其它节点
+
+    L->>L: doFailoverCheck 发现 Master 超时
+    Note over L: selectNewMaster（新增）
+    L->>S1: cluster.reploffset
+    S1-->>L: offset=100
+    L->>S2: cluster.reploffset
+    S2-->>L: offset=900
+    Note over L: 选择 offset 最大的 S2
+    L->>S2: slaveof no one
+    S2-->>L: OK（成为新主）
+    L->>R: Propose(EventFinishFailover)
+    R-->>O: 日志复制到所有节点
+    O->>O: FSM.Apply 更新 Slot2Node
+    O->>S2: slaveof <newMaster>（改为新主的从）
+```
+
+### 5.4 选主策略：改造前 vs 改造后
+
+| | 改造前 | 改造后 |
+|---|---|---|
+| 选主依据 | `failed.Slaves[0]`（列表第一个） | **复制 offset 最大者** |
+| 数据新鲜度 | 不保证 | 优先最新 |
+| 候选查询失败 | 无处理 | 跳过该候选，继续比较 |
+| 全部查询失败 | — | 回退到 `Slaves[0]`，保证转移可推进 |
+| 无候选 | 可能 panic | 返回错误 |
+
+对应 Redis 语义：`clusterSelectSlaveRank` —— 按复制进度给候选从节点排名。
+
+---
+
+## 6. Slot 迁移（Rebalance）
+
+```
+ 1. Leader 触发迁移任务
+ 2. Leader 提议 EventStartMigrate，并通知目标节点
+ 3. 目标节点执行 doImports
+ 4. 目标节点向源节点发送 exportCommand
+ 5. 源节点从 raft 获知迁移任务
+ 6. 源节点在 slotsManager 中登记任务，开始记录 dirtyKeys
+ 7. 源节点把存量数据 dump 给目标节点
+ 8. 目标节点回传 migrationDoneCommand
+ 9. 源节点 execFinishExport：**锁住该 slot 的写**
+10. 源节点把 dirtyKeys 补传给目标节点
+11. 源节点向 Leader 发送 migrationChangeRouteCommand
+12. Leader 提议 EventFinishMigrate，等待源/目标都收到
+13. 源节点结束导出、解锁、清理本地数据
+14. 目标节点结束导入、解锁、开始对外服务
+```
+
+**不丢写的关键**：迁移期间所有被修改的 key 记入 `dirtyKeys`，
+收尾时**在写锁内补传**，因此迁移窗口内的写入不会丢失。
+
+---
+
+## 7. 分布式事务（TCC）
+
+```
+Try      → 各节点预执行（记录 undo 信息）
+   ├─ 全部成功 → Confirm（正式提交）
+   └─ 任一失败 → Cancel（按 undo 回滚）
+```
+
+- 用于 `MSET` / `MSETNX` / `DEL` / `RENAME` 跨 slot 场景；
+- **补偿式**，不是数据库 2PC 锁；
+- ⚠️ 已知限制：协调者在 Confirm/Cancel 前崩溃可能留下中间态，
+  生产化需要把事务状态持久化到 Raft 以便恢复。
+
+---
+
+## 8. 一致性与可靠性保证矩阵
+
+| 能力 | 是否保证 | 依据 |
+|---|---|---|
+| 集群拓扑一致 | ✅ 强一致 | Raft 日志复制 |
+| slot 迁移不丢写 | ✅ | dirtyKeys + 写锁补传 |
+| 单机崩溃不丢 | ⚠️ 取决配置 | AOF `always/everysec/no`，**默认 `appendonly no`** |
+| 主从数据一致 | ❌ 最终一致 | 异步复制、不等 ACK |
+| 故障转移零丢失 | ❌ | 异步复制存在窗口（选主已优化为最新副本） |
+| 跨节点事务原子 | ⚠️ 补偿式 | TCC，协调者崩溃需恢复机制 |
+| 脑裂期间不写丢 | ❌ | 旧主在分区期间仍可接受写（**待做：写屏障**） |
+
+---
+
+## 9. 本次改造记录（v1.1）
+
+| # | 变更 | 文件 | 说明 |
+|---|---|---|---|
+| 1 | 新增 `Server.ReplicationOffset()` | `database/replication_slave.go` | 暴露复制进度，供集群选主使用；避免同时持有主从两把锁 |
+| 2 | 新增内部命令 `cluster.reploffset` | `cluster/core/replica_manager.go` | 远程查询节点复制进度 |
+| 3 | 新增 `selectNewMaster` | 同上 | 按 offset 选最优副本；失败跳过、全失败回退 |
+| 4 | `triggerFailover` 使用新选主逻辑 | 同上 | 增加无候选时的错误返回 |
+| 5 | 修复心跳判断 | 同上 | `lastTime.Second()==0` → `lastTime.IsZero()`，消除每分钟误判 |
+| 6 | 修复锁使用 | 同上 | `RLock` → `Lock`（该函数会写 map） |
+| 7 | 注入点 `getReplOffsetImpl` | `cluster/core/core.go` | 便于单元测试替换网络查询 |
+| 8 | 建连超时 | `cluster/core/connection.go`、`redis/client/client.go`、`database/replication_slave.go` | `net.Dial` → `net.DialTimeout(..., 5s)` |
+| 9 | 单元测试 | `cluster/core/replica_manager_test.go` | 6 个用例覆盖选主各分支 |
+
+### 设计取舍
+
+- **为什么不直接等从节点追平？**
+  旧主已失联，无法确定「追平点」。先选最新副本是**收益最大、风险最小**的一步；
+  完整的「等待追平 + 拒绝写入」需要配合写屏障（见第 10 节）。
+- **为什么全失败时回退到 `Slaves[0]`？**
+  故障转移的目标是**恢复可用性**。当所有候选都不可达时，
+  选择停滞比选择一个可能落后的节点更危险（服务长时间不可用）。
+- **为什么 offset 查询用同步串行？**
+  候选数量通常 1~3 个，且建连已有 5s 超时；串行实现简单、易推理。
+  若未来副本数增多，可改为并发查询。
+
+---
+
+## 10. 生产化剩余路线
+
+| 优先级 | 事项 | 价值 |
+|---|---|---|
+| P0 | **写屏障（fencing）**：失联旧主降级只读 | 防止脑裂期间写丢失 |
+| P0 | AOF 默认开启；rewrite 前 `fsync(tmp)` + `fsync(dir)` | 崩溃不丢 |
+| P0 | AOF 以 `MULTI/EXEC` 包装事务 | 事务崩溃安全 |
+| P1 | `WAIT` 命令 / `min-replicas-to-write` | 客户端可选同步复制 |
+| P1 | `maxclients` 真正生效、`maxmemory` + 淘汰 | 资源保护 |
+| P1 | TCC 状态持久化到 Raft | 协调者崩溃可恢复 |
+| P1 | 迁移中断恢复 | 运维安全 |
+| P2 | ACL / TLS / metrics | 对外服务必备 |
+| P2 | `boltdb/bolt` → `bbolt` | 消除 `-race` 下 checkptr 崩溃 |
+
+---
+
+## 11. 压力测试方案
+
+### 11.1 基准测试（单机）
+
+```bash
+# 启动
+CONFIG=example.conf ./godis-linux &
+
+# 使用 redis-benchmark（与 Redis 官方口径一致，便于对比）
+redis-benchmark -p 6399 -c 50 -n 1000000 -t set,get,incr,lpush,rpop,sadd,zadd
+redis-benchmark -p 6399 -c 50 -n 1000000 -P 16 -t set,get   # pipeline
+```
+
+**关注指标**：QPS、p50 / p99 延迟、内存占用、goroutine 数。
+
+### 11.2 与 Redis 对比
+
+同样参数对 Redis 官方服务器跑一遍，记录：
+
+| 命令 | Godis QPS | Redis QPS | Godis p99 | Redis p99 |
+|---|---|---|---|---|
+| SET | | | | |
+| GET | | | | |
+| INCR | | | | |
+| LPUSH | | | | |
+| ZADD | | | | |
+
+### 11.3 集群压测
+
+```bash
+# 两节点集群
+CONFIG=node1.conf ./godis-linux &
+CONFIG=node2.conf ./godis-linux &
+
+# 跨 slot 写入，观察转发开销
+redis-benchmark -p 6399 -c 50 -n 500000 -t set,get
+```
+
+重点对比：**同 slot（本地执行）** vs **跨 slot（代理转发）** 的 QPS 差异。
+
+### 11.4 故障场景压测（最重要）
+
+在持续写入的同时注入故障，验证「不丢、不错、可恢复」：
+
+| 场景 | 操作 | 预期 |
+|---|---|---|
+| 主节点宕机 | 写入中 kill 主节点 | 自动 failover，新主为 offset 最大副本；记录丢失条数 |
+| 网络分区 | iptables 隔离主节点 | 旧主应停止写（**需先实现写屏障**） |
+| 迁移中压测 | 持续写 + 触发 rebalance | 无写失败、无数据丢失 |
+| 磁盘写失败 | AOF 目录只读 | 应报错而非静默丢数据 |
+| 进程崩溃恢复 | kill -9 后重启 | AOF 重放后数据完整 |
+
+**验收口径**：
+- 写入总量 = 客户端成功 ACK 数；
+- 恢复后实际存在的数据条数 ≥ ACK 数 − 允许的丢失窗口；
+- 不允许出现「键存在但值错误」。
+
+### 11.5 稳定性
+
+```bash
+go test -race -count=1 ./...      # 竞态
+go test -count=20 ./cluster/...   # 反复跑，排查 flaky
+```
+
+> 注：`cluster/core` 在 `-race` 下会因 `boltdb/bolt v1.3.1` 触发 checkptr 崩溃，
+> 需先升级 bbolt。
+
+---
+
+## 12. 实测压测结果
+
+> 测试环境：本机 Linux / amd64，Godis 由 `go build` 本地构建。
+> 压测工具：自研 RESP 直连客户端（并发连接 + 延迟分位统计），
+> 避免引入 `redis-benchmark` 之外的变量；数值为**本机参考值**，不代表生产硬件水平。
+
+### 12.1 单机（50 并发，value=100B，keySpace=10000）
+
+| 场景 | 请求数 | QPS | p50 | p95 | p99 | max |
+|---|---|---|---|---|---|---|
+| SET（无 AOF） | 200,000 | **104,230** | 436µs | 936µs | 1.49ms | 14.4ms |
+| GET（无 AOF） | 200,000 | **109,542** | 398µs | 926µs | 1.76ms | 11.9ms |
+| 混合 90% 读（无 AOF） | 200,000 | 99,696 | 444µs | 1.01ms | 1.65ms | 11.3ms |
+| SET + AOF `everysec` | 100,000 | **47,022** | 761µs | 3.12ms | 5.50ms | 40.5ms |
+| SET + AOF `always` | 20,000 | **37,522** | 847µs | 3.54ms | 7.83ms | 27.1ms |
+
+**结论**：
+- 纯内存读写约 **10 万 QPS**，p99 在 1.5~1.8ms；
+- 开启 AOF 后吞吐**下降约 55%**，且**尾延迟明显变差**（p99 从 1.5ms → 5.5ms）；
+- `always` 每条 fsync 进一步下降，但在本机磁盘上仍可接受。
+
+### 12.2 集群（2 节点，各 512 slot，50 并发）
+
+| 场景 | 请求数 | QPS | p50 | p95 | p99 |
+|---|---|---|---|---|---|
+| 单机 SET（对照） | 100,000 | **105,460** | 423µs | 884µs | 1.60ms |
+| 集群 SET（约 50% 转发） | 100,000 | **56,221** | 735µs | 1.96ms | 3.15ms |
+| 集群 GET | 100,000 | **57,252** | 704µs | 2.00ms | 3.71ms |
+
+**结论**：代理转发使吞吐**下降约 47%**，p99 约翻倍。
+这与「约一半命令需要多一跳」的预期一致，是**服务端代理模式的固有成本**。
+若业务可接受，建议用 **hashtag 让相关 key 同 slot**，把跨节点命令降下来。
+
+### 12.3 本次改造的端到端验证
+
+```bash
+$ go run reploffset 127.0.0.1:7401 127.0.0.1:7402
+127.0.0.1:7401 -> cluster.reploffset 原始回复: ":0\r\n"
+127.0.0.1:7402 -> cluster.reploffset 原始回复: ":0\r\n"
+```
+
+- 新增内部命令 `cluster.reploffset` 在真实集群上**可用且返回整数**；
+- 此处为 0 是因为：纯主节点在没有复制需求时 backlog 不累积；
+  真正参与选主比较的是**从节点的 `slaveStatus.replOffset`**。
+
+### 12.4 压测中发现的额外问题
+
+| 问题 | 现象 | 建议 |
+|---|---|---|
+| 缺少 `appendfilename` 时直接 panic | `panic: open : no such file or directory`（`database/server.go:88`） | 配置校验：AOF 开启但未配置文件名时给出明确错误，而不是 panic |
+| `maxclients` 未生效 | 配置 128 也能建立更多连接 | 需要在 accept 路径真正校验 |
+
+### 12.5 尚未覆盖的压测项
+
+以下需要「带副本的集群」环境，留待下一轮：
+
+- 持续写入中 kill 主节点 → 验证新主是 offset 最大副本、统计丢失条数；
+- 网络分区下旧主是否仍接受写（需先实现写屏障）；
+- rebalance 迁移期间的写入成功率；
+- 长时间运行的 goroutine / 内存泄漏检测。
+

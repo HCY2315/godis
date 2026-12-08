@@ -5,6 +5,7 @@ import (
 	"math/rand"
 	"net"
 	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -82,7 +83,7 @@ func TestClientCounter(t *testing.T) {
 	}
 
 	time.Sleep(3 * time.Second)
-	if ClientCounter != 0 {
-		t.Errorf("client counter error: %d", ClientCounter)
+	if atomic.LoadInt32(&ClientCounter) != 0 {
+		t.Errorf("client counter error: %d", atomic.LoadInt32(&ClientCounter))
 	}
 }
