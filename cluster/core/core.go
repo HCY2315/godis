@@ -120,6 +120,7 @@ func NewCluster(cfg *Config) (*Cluster, error) {
 	cluster.registerOnFailover()
 
 	// setup
+	logger.Infof("cluster config: startAsSeed=%v join=%q master=%q", cfg.StartAsSeed, cfg.JoinAddress, cfg.Master)
 	hasState, err := raftNode.HasExistingState()
 	if err != nil {
 		return nil, err
