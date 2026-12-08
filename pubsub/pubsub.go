@@ -153,6 +153,11 @@ func Publish(hub *Hub, args [][]byte) redis.Reply {
 		replyArgs[1] = []byte(channel)
 		replyArgs[2] = message
 		_, _ = client.Write(protocol.MakeMultiBulkReply(replyArgs).ToBytes())
+		// 发布订阅是「服务端主动推送」，不在 Handle 的批处理循环里，
+		// 因此必须立即 flush，否则消息会滞留在输出缓冲中。
+		if flusher, ok := client.(interface{ Flush() error }); ok {
+			_ = flusher.Flush()
+		}
 		return true
 	})
 	return protocol.MakeIntReply(int64(subscribers.Len()))

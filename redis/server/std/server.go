@@ -82,45 +82,73 @@ func (h *Handler) Handle(ctx context.Context, conn net.Conn) {
 
 	// 【解析阶段】ParseStream 内部起一个 goroutine，把每条解析结果通过 channel 送出来
 	ch := parser.ParseStream(conn)
-	for payload := range ch {
+	// 批处理：把「已经就绪的多条回复」合并成一次 write（由 Flush 触发），
+	// 避免每条命令都做一次 write 系统调用。
+	var pending *parser.Payload
+	for {
+		var payload *parser.Payload
+		if pending != nil {
+			payload = pending
+			pending = nil
+		} else {
+			p, ok := <-ch
+			if !ok {
+				break
+			}
+			payload = p
+		}
+
 		if payload.Err != nil {
 			// 连接正常/异常关闭：清理并结束
 			if payload.Err == io.EOF ||
 				payload.Err == io.ErrUnexpectedEOF ||
 				strings.Contains(payload.Err.Error(), "use of closed network connection") {
+				_ = client.Flush()
 				h.closeClient(client)
 				logger.Info("connection closed: " + client.RemoteAddr())
 				return
 			}
 			// 协议错误：回复错误信息后继续读
 			errReply := protocol.MakeErrReply(payload.Err.Error())
-			_, err := client.Write(errReply.ToBytes())
-			if err != nil {
+			if _, err := client.Write(errReply.ToBytes()); err != nil {
+				_ = client.Flush()
 				h.closeClient(client)
 				logger.Info("connection closed: " + client.RemoteAddr())
 				return
 			}
-			continue
-		}
-		if payload.Data == nil {
+		} else if payload.Data == nil {
 			logger.Error("empty payload")
-			continue
-		}
-		// 命令必须是多批量（数组）协议
-		r, ok := payload.Data.(*protocol.MultiBulkReply)
-		if !ok {
+		} else if r, ok := payload.Data.(*protocol.MultiBulkReply); !ok {
+			// 命令必须是多批量（数组）协议
 			logger.Error("require multi bulk protocol")
-			continue
-		}
-		// 【执行阶段】交给存储引擎（单机/集群）
-		result := h.db.Exec(client, r.Args)
-		// 【回复阶段】把结果序列化写回客户端
-		if result != nil {
-			_, _ = client.Write(result.ToBytes())
 		} else {
-			_, _ = client.Write(unknownErrReplyBytes)
+			// 【执行阶段】交给存储引擎（单机/集群）
+			result := h.db.Exec(client, r.Args)
+			// 【回复阶段】把结果序列化写回（先进输出缓冲）
+			if result != nil {
+				_, _ = client.Write(result.ToBytes())
+			} else {
+				_, _ = client.Write(unknownErrReplyBytes)
+			}
+		}
+
+		// 若下一条已经就绪，继续攒着一起发；否则把这一批刷出去。
+		select {
+		case p, ok := <-ch:
+			if !ok {
+				_ = client.Flush()
+				h.closeClient(client)
+				logger.Info("connection closed: " + client.RemoteAddr())
+				return
+			}
+			pending = p
+		default:
+			_ = client.Flush()
 		}
 	}
+	_ = client.Flush()
+	h.closeClient(client)
+	logger.Info("connection closed: " + client.RemoteAddr())
 }
 
 // Close —— 用途：优雅关闭。先置关闭标志拒绝新请求，再遍历关闭所有活跃连接，最后关 db。
