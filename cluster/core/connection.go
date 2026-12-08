@@ -90,7 +90,10 @@ func (factory *defaultClientFactory) BorrowPeerClient(peerAddr string) (peerClie
 		}
 		finalizer := func(x interface{}) {
 			logger.Debug("destroy client")
-			cli, ok := x.(client.Client)
+			// 池里存的是 *client.Client（指针），这里必须断言成指针类型；
+			// 原实现写成 client.Client（值类型）会永远断言失败并直接 return，
+			// 导致被淘汰的连接从不关闭 —— 压测中表现为连接泄漏、打满 maxclients。
+			cli, ok := x.(*client.Client)
 			if !ok {
 				return
 			}
