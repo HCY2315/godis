@@ -10,6 +10,7 @@ package connection
 
 import (
 	"bufio"
+	"io"
 	"net"
 	"sync"
 	"time"
@@ -36,6 +37,9 @@ type Connection struct {
 	// writer —— 输出缓冲。把「每条回复一次 write syscall」合并为「一批回复一次 write」，
 	// 是提升吞吐的关键（压测中 syscall 曾占 CPU 的 50%）。由 Flush 决定真正落网时机。
 	writer *bufio.Writer
+	// writeMu —— 保护 writer。bufio.Writer 不是并发安全的，而回复可能来自
+	// 命令处理协程（Handle）与发布订阅推送（publisher）两个来源，必须串行化。
+	writeMu sync.Mutex
 
 	// sendingData —— 用途：优雅关闭时等待“正在发送的数据”发送完，避免半包。
 	sendingData wait.Wait
@@ -74,13 +78,19 @@ func (c *Connection) RemoteAddr() string {
 
 // Close —— 用途：断开连接。先等待未发完的数据（最多 10s），再重置会话状态并归还对象池。
 func (c *Connection) Close() error {
-	// 先把缓冲区里剩余的回复刷出去，否则客户端可能收不到最后一批响应
-	_ = c.Flush()
+	// 先把缓冲区里剩余的回复刷出去，否则客户端可能收不到最后一批响应。
+	// 用写锁与并发的 Write/Flush 串行化，避免 bufio.Writer 竞争。
+	c.writeMu.Lock()
+	if c.writer != nil {
+		_ = c.writer.Flush()
+		c.writer = nil
+	}
+	c.writeMu.Unlock()
+
 	c.sendingData.WaitWithTimeout(10 * time.Second)
 	if c.conn != nil { // 测试时可能是 fake conn
 		_ = c.conn.Close()
 	}
-	c.writer = nil
 	// 重置全部会话状态，保证对象被复用时是干净的
 	c.subs = nil
 	c.password = ""
@@ -118,15 +128,22 @@ func (c *Connection) Write(b []byte) (int, error) {
 		c.sendingData.Done()
 	}()
 
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
 	if c.writer != nil {
 		return c.writer.Write(b)
 	}
-	return c.conn.Write(b)
+	if c.conn != nil {
+		return c.conn.Write(b)
+	}
+	return 0, io.ErrClosedPipe
 }
 
 // Flush 把输出缓冲中的数据真正写到连接上。
 // 调用时机：一批命令处理完（没有更多待处理请求）时，或关闭连接前。
 func (c *Connection) Flush() error {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
 	if c.writer == nil {
 		return nil
 	}
