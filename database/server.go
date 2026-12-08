@@ -82,7 +82,15 @@ func NewStandaloneServer() *Server {
 	// AOF 思路：把“写命令”本身追加到文件，重启时重放命令即可恢复数据。
 	// 这里做两件事：1) 若已有 AOF 文件，先重放它加载历史数据；2) 把每个 DB 的写命令接到 AOF。
 	validAof := false // 记录“AOF 文件是否已存在”，用于决定要不要再读 RDB
-	if config.Properties.AppendOnly {
+	// 为什么集群模式也要创建 persister？
+	// 因为主从复制（生成/发送 RDB、把写命令追加到 backlog）完全依赖 AOF Persister。
+	// 若 appendonly=no 且没有 persister，主节点在 slave 请求全量同步时会 nil 解引用 panic。
+	// 因此集群模式下强制启用 persister（等价于开启 AOF）。
+	needPersister := config.Properties.AppendOnly || config.Properties.ClusterEnable
+	if needPersister {
+		if !config.Properties.AppendOnly {
+			logger.Warn("cluster mode requires AOF persister for replication, enabling AOF automatically")
+		}
 		// 兜底：开启了 AOF 但没配置文件名时，使用默认名，
 		// 避免打开空路径导致 panic（原实现会 panic: open : no such file or directory）。
 		if config.Properties.AppendFilename == "" {
