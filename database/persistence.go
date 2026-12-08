@@ -132,7 +132,11 @@ func (server *Server) bindPersister(persister *aof.Persister) {
 	for _, db := range server.dbSet {
 		singleDB := db.Load().(*DB)
 		singleDB.addAof = func(line CmdLine) {
-			if config.Properties.AppendOnly { // config may be changed during runtime
+			// 只要存在 persister 就要写：除了 AOF 持久化，主从复制也依赖它
+			// （写命令经 persister 分发给 replAofListener，再进入 replication backlog）。
+			// 原实现用 config.Properties.AppendOnly 判断，导致「集群模式自动启用 persister
+			// 但 appendonly=no」时写入既不落 AOF、也不进 backlog，复制形同虚设。
+			if server.persister != nil {
 				server.persister.SaveCmdLine(singleDB.index, line)
 			}
 		}
