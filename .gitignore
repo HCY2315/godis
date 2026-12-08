@@ -24,3 +24,6 @@ logs
 *.iml
 redis2.conf
 
+
+# 测试产生的临时 raft 数据
+cluster/core/test/
