@@ -12,6 +12,7 @@ package aof
 
 import (
 	"context"
+	"errors"
 	"io"
 	"os"
 	"strconv"
@@ -237,7 +238,8 @@ func (persister *Persister) LoadAof(maxBytes int) {
 	file, err := os.Open(persister.aofFilename)
 	if err != nil {
 		// 首次启动文件不存在(PathError)：没有历史数据，直接返回
-		if _, ok := err.(*os.PathError); ok {
+		var pathError *os.PathError
+		if errors.As(err, &pathError) {
 			return
 		}
 		logger.Warn(err)
