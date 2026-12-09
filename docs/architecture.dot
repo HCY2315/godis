@@ -1,0 +1,124 @@
+digraph godis {
+    rankdir=TB;
+    compound=true;
+    fontname="Noto Serif CJK SC";
+    fontsize=14;
+    labelloc="t";
+    label="Godis 整体架构";
+    nodesep=0.45;
+    ranksep=0.55;
+    node [shape=box, style="rounded,filled", fontname="Noto Serif CJK SC", fontsize=11, fillcolor="#f7f9fc", color="#7a8ca6"];
+    edge [fontname="Noto Serif CJK SC", fontsize=9, color="#5b6b80"];
+
+    /* 客户端 */
+    client [label="客户端\nredis-cli / 任意 Redis 客户端", fillcolor="#e8f1fb", shape=box];
+
+    /* 入口 */
+    main [label="main.go\n读取配置 · 选择网络层", fillcolor="#fff4e5"];
+
+    /* 网络层 */
+    subgraph cluster_net {
+        label="网络层  tcp/ + redis/server/";
+        style="rounded,dashed"; color="#b7c4d6";
+        std  [label="std 服务端\n每连接一个 goroutine"];
+        gnet [label="gnet 服务端\nepoll 事件驱动"];
+    }
+
+    /* 协议层 */
+    subgraph cluster_proto {
+        label="协议层  redis/";
+        style="rounded,dashed"; color="#b7c4d6";
+        parser   [label="parser\nRESP 解析\nParseStream / ParseV2"];
+        protocol [label="protocol\nRESP 回复与编码"];
+        conn     [label="connection\n会话状态 + 输出缓冲"];
+    }
+
+    /* 统一引擎接口 */
+    engine [label="interface/database.DB\nExec · AfterClientClose · Close", fillcolor="#e6f4ea", shape=box, penwidth=2];
+
+    /* 单机引擎 */
+    subgraph cluster_standalone {
+        label="单机引擎  database/";
+        style="rounded"; color="#8fbf9f";
+        server [label="Server\n多库 · TTL · 慢日志"];
+        router [label="router/exec\n命令表与分派"];
+        db     [label="DB\ndict + 过期表 + 版本号"];
+        repl   [label="replication\n主从复制 master/slave"];
+    }
+
+    /* 集群引擎 */
+    subgraph cluster_cluster {
+        label="集群引擎  cluster/";
+        style="rounded"; color="#9fb3cf";
+        cluster  [label="Cluster\nslot 路由 / Relay 转发"];
+        raftnode [label="raft + FSM\n元数据共识（slot/节点/主从）"];
+        tcc      [label="TCC\n跨节点事务"];
+        replica  [label="replicaManager\n心跳 · 故障转移（按 offset 选主）"];
+        rebalance[label="rebalance\nslot 迁移 + dirty key 补传"];
+    }
+
+    /* 数据结构 */
+    subgraph cluster_ds {
+        label="数据结构  datastruct/";
+        style="rounded,dashed"; color="#b7c4d6";
+        dict  [label="dict\n并发哈希"];
+        qlist [label="list\nquicklist"];
+        sset  [label="sortedset\n跳表 + 字典"];
+        set   [label="set / bitmap"];
+        lock  [label="lock\n键级锁"];
+    }
+
+    /* 持久化 */
+    subgraph cluster_persist {
+        label="持久化  aof/";
+        style="rounded,dashed"; color="#d6b98c";
+        persister [label="Persister\nAOF 落盘 + fsync"];
+        rewrite   [label="rewrite\n重写（tmp→fsync→rename）"];
+        rdb       [label="rdb\nRDB 生成 / 加载"];
+    }
+
+    /* 支撑 */
+    pubsub [label="pubsub 发布订阅", fillcolor="#f3e8f7"];
+    config [label="config 配置", fillcolor="#f3e8f7"];
+    lib    [label="lib 日志/连接池/时间轮", fillcolor="#f3e8f7"];
+
+    /* ---- 边 ---- */
+    client -> std   [label="RESP"];
+    client -> gnet  [label="RESP"];
+    main   -> std   [label="use-gnet=no"];
+    main   -> gnet  [label="use-gnet=yes"];
+    main   -> cluster [style=dashed, label="cluster-enable=yes"];
+    main   -> server  [style=dashed, label="单机模式"];
+
+    std  -> parser [label="读"];
+    gnet -> parser [label="读"];
+    std  -> protocol [label="写回复", style=dashed];
+    std  -> conn;
+    gnet -> conn;
+    std  -> engine [label="Exec"];
+    gnet -> engine [label="Exec"];
+
+    engine -> server  [style=dashed, arrowhead=onormal, label="实现"];
+    engine -> cluster [style=dashed, arrowhead=onormal, label="实现"];
+
+    server -> router;
+    router -> db;
+    db -> dict; db -> qlist; db -> sset; db -> set; db -> lock;
+
+    server -> persister;
+    persister -> rewrite;
+    persister -> rdb;
+    server -> repl;
+
+    cluster -> raftnode;
+    cluster -> tcc;
+    cluster -> replica;
+    cluster -> rebalance;
+    cluster -> server [label="本地执行 LocalExec", style=dotted];
+    cluster -> client [label="Relay 转发到对端", style=dotted, constraint=false];
+
+    server -> pubsub [style=dashed];
+    config -> main    [style=dashed, constraint=false];
+    lib -> server     [style=dashed, constraint=false];
+
+}
