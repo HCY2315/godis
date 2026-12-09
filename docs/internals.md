@@ -1,0 +1,397 @@
+# Godis 技术实现细节
+
+> 配套：整体架构见 `docs/architecture.md`，集群设计见 `docs/cluster-design.md`。
+> 本文只讲「具体怎么实现的、为什么这么实现」，并给出代码位置。
+
+---
+
+## 1. 一条命令的完整旅程
+
+```
+socket 数据
+  → tcp.accept（检查 maxclients）
+  → 连接协程：parser.ParseStream（bufio + 按行解析 RESP）
+  → channel 把 CmdLine 交给处理协程
+  → 鉴权 / 写屏障 / maxmemory 检查
+  → db.Exec → cmdTable 查表 → prepare 提取读写 key
+  → RWLocks(写key, 读key)（去重 + 排序，防死锁）
+  → 命令实现：修改 datastruct → addVersion → addAof
+  → RWUnLocks（逆序解锁）
+  → Reply 编码 → 写入 bufio（16KB）
+  → 批处理结束 Flush → 一次 write() syscall
+```
+
+---
+
+## 2. 并发模型
+
+### 2.1 std 网络层：一连接一协程
+
+`tcp/server.go` 的 accept 循环：
+
+```go
+conn, err := listener.Accept()
+if limit := atomic.LoadInt32(&MaxClients); limit > 0 && ClientCounter >= limit {
+    conn.Write([]byte("-ERR max number of clients reached\r\n")); conn.Close(); continue
+}
+atomic.AddInt32(&ClientCounter, 1)
+go func() { defer atomic.AddInt32(&ClientCounter, -1); handler.Handle(ctx, conn) }()
+```
+
+- 每个连接一个 goroutine，阻塞读；
+- 底层由 **Go runtime netpoller**（epoll）驱动，阻塞的 goroutine 不占线程；
+- 连接数受 `maxclients` 限制，超限立即拒绝。
+
+### 2.2 gnet 网络层：事件驱动
+
+`redis/server/gnet/server.go` 重写 4 个回调：`OnBoot / OnOpen / OnTraffic / OnClose`，
+gnet 内部维护「每核一个 event-loop」，`OnTraffic` 里同步完成解析+执行+写回。
+
+### 2.3 引擎内部并发：分片字典 + 键级锁
+
+两条独立的正交设计：
+
+| 机制 | 目的 | 实现 |
+|---|---|---|
+| 分片字典 `dict.ConcurrentDict` | 数据本身线程安全 | N 个 shard，每片一把 `sync.RWMutex` |
+| 键级锁 `lock.Locks` | 保证「命令级原子性」 | key → FNV → 分片锁，多 key 时排序加锁 |
+
+---
+
+## 3. IO 与协议
+
+### 3.1 输出缓冲（性能关键）
+
+`redis/connection/conn.go`：
+
+```go
+writer *bufio.Writer // 16KB
+writeMu sync.Mutex   // bufio 非并发安全（Handle 与 pubsub 都会写）
+closed int32         // Close 幂等，避免重复归还对象池
+```
+
+`redis/server/std/server.go` 的批处理：
+
+```go
+// 若下一条已经就绪，继续攒着一起发；否则把这一批刷出去
+select {
+case p, ok := <-ch:  pending = p
+default:             _ = client.Flush()
+}
+```
+
+**为什么重要**：优化前 CPU 的 **49.7%** 花在 `write` 系统调用（每条回复一次），
+优化后降到 **9.4%**，吞吐从 24 万 → 43 万（SET）/ 65 万（GET）。
+
+### 3.2 输入解析
+
+`redis/parser/parser.go` 的 `parse0`：
+
+```go
+reader := bufio.NewReader(rawReader)   // 4KB 缓冲
+for {
+    line, err := reader.ReadBytes('\n') // 按行读
+    switch line[0] {                    // 按 RESP 首字节分派
+    case '+': ... // 状态
+    case '-': ... // 错误
+    case ':': ... // 整数
+    case '$': ... // 批量字符串
+    case '*': ... // 数组（命令）
+    }
+}
+```
+
+特殊处理：收到 `+FULLRESYNC` 后紧跟着的是 **RDB 二进制块**，走 `parseRDBBulkString`。
+
+解析结果通过 channel 交给处理协程：
+
+```go
+ch <- &Payload{Data: protocol.MakeMultiBulkReply(...)}
+```
+
+### 3.3 会话状态
+
+`connection.Connection` 承载：`selectedDB`、`queue`（MULTI 队列）、`watching`（WATCH 版本）、
+`subs`（订阅频道）、`password`、登录标志等。对象来自 `sync.Pool`，**取用时重置会话状态**
+（而不是在 Close 时重置），避免与仍在读状态的协程竞争。
+
+---
+
+## 4. 命令执行
+
+### 4.1 命令表
+
+`database/router.go`：
+
+```go
+type command struct {
+    name     string
+    executor ExecFunc   // 真正执行
+    prepare  PreFunc    // 提取 writeKeys / readKeys（用于加锁、集群路由）
+    undo     UndoFunc   // 生成回滚命令（事务）
+    arity    int        // 参数个数；负数表示「至少」
+    flags    int        // readonly / special / write
+}
+```
+
+约 **121 处** `registerCommand` 注册点，分布在 `string.go / list.go / hash.go / set.go /
+sortedset.go / keys.go / geo.go / systemcmd.go` 等。
+
+### 4.2 执行主路径
+
+`database/server.go: Server.Exec`：
+
+```
+特殊命令（ping/auth/info/slowlog/subscribe/psync/slaveof…）
+  → 未认证？NOAUTH
+  → maxmemory 超限且是写命令？OOM
+  → 从节点且非 master 连接且是写命令？READONLY
+  → db.ExecWithLock
+      → prepare 得到 writeKeys/readKeys
+      → RWLocks(writeKeys, readKeys)
+      → cmd.executor(db, args)   // 各命令自己修改数据、addAof、addVersion
+      → RWUnLocks
+```
+
+### 4.3 只读判断与标志
+
+```go
+flagReadOnly = 1 << iota
+func IsWriteCommand(name string) bool {  // 供集群写屏障、maxmemory 使用
+    cmd := cmdTable[name]; return cmd != nil && cmd.flags&flagReadOnly == 0
+}
+```
+
+---
+
+## 5. 存储引擎
+
+### 5.1 多库：原子替换
+
+```go
+dbSet []*atomic.Value // 下标=库号，每个装一个 *DB
+```
+
+`FLUSHDB` 不是逐 key 删除，而是**构造新 DB 再原子替换**，避免长时间阻塞读。
+
+### 5.2 DB 结构
+
+```go
+type DB struct {
+    data       *dict.ConcurrentDict  // key → *DataEntity
+    ttlMap     *dict.ConcurrentDict  // key → 到期时间
+    versionMap *dict.ConcurrentDict  // key → 版本号（WATCH 用）
+    addAof     func(CmdLine)
+    index      int
+}
+```
+
+### 5.3 并发字典：分片
+
+`datastruct/dict/concurrent.go`：
+
+- 分片数是**向上取整到 2 的幂**（最小 16），用 `(len-1) & hash` 代替取模；
+- 每个 shard 是 `map + sync.RWMutex`；
+- key 用 FNV-1a 哈希；
+- 相比 Redis 单线程，天然能利用多核（同 key 仍会竞争同一分片）。
+
+### 5.4 键级锁：排序防死锁
+
+`datastruct/lock/lock_map.go`：
+
+```go
+func (locks *Locks) RWLocks(writeKeys, readKeys []string) {
+    keys := append(writeKeys, readKeys...)
+    indices := locks.toLockIndices(keys, false) // 去重 + 升序排序
+    ...
+}
+```
+
+**排序加锁、逆序解锁**，保证任意多命令以相同顺序获取锁，从根上避免死锁（不会出现
+A 持 1 等 2、B 持 2 等 1）。
+
+---
+
+## 6. 数据结构实现
+
+### 6.1 List：quicklist（页化链表）
+
+`datastruct/list/quicklist.go`：
+
+- 外层 `container/list` 双向链表，每个节点是一「页」`[]interface{}`；
+- **pageSize = 1024**（必须为偶数，便于对半分裂）；
+- 尾部追加：尾页未满则 append，满了就新建一页并挂到链表尾；
+- `iterator` 记录「当前页 + 页内下标」，跨页遍历。
+
+### 6.2 SortedSet：跳表 + 字典
+
+`datastruct/sortedset/skiplist.go`：
+
+- **maxLevel = 16**，层数由 `randomLevel` 按 p=0.25 逐层提升；
+- 插入时维护 `update[]`（每层前驱）与 `rank[]`（每层跨越的节点数），
+  从而支持 **O(logN) 按排名查询**（`span` 字段存“到下一个节点的跨度”）；
+- 成员用 hash 表存 score，实现 O(1) 的 `ZSCORE`。
+
+### 6.3 Set / Bitmap
+
+- Set：底层复用 `dict.ConcurrentDict`（无序去重）；
+- Bitmap：`[]byte` + 位运算，`SETBIT/GETBIT/BITCOUNT`。
+
+---
+
+## 7. 过期删除：时间轮
+
+`lib/timewheel/delay.go`：
+
+```go
+var tw = New(time.Second, 3600) // 每槽 1 秒，共 3600 槽（覆盖 1 小时）
+func init() { tw.Start() }
+func At(at time.Time, key string, job func())  // 到点执行
+func Cancel(key string)                          // 按 key 取消
+```
+
+`database/database.go` 里：
+
+- `EXPIRE` → `timewheel.At(expireTime, taskKey, func(){ 删除 key })`
+- `PERSIST`/删除 → `timewheel.Cancel(taskKey)`
+- 读时还会用 `ttlMap` 做**惰性过期判断**（双重保险）。
+
+---
+
+## 8. 事务：WATCH + 锁 + undo log
+
+`database/transaction.go`：
+
+1. `MULTI` 后的命令只入队（`connection.queue`），不执行；
+2. `WATCH key` 记录当前 `versionMap[key]`；
+3. `EXEC` 时：
+   - 收集所有命令的写/读 key，一次性 `RWLocks`；
+   - 校验 watched key 的版本是否变化，变了就放弃（返回空数组）；
+   - 逐条 `execWithLock`，同时记录每条命令的 `GetUndoLogs`（逆操作）；
+   - 中途失败 → **倒序重放 undo 命令**回滚，返回 `EXECABORT`；
+4. 每条写命令成功后 `addVersion(writeKeys...)`，让其它 WATCH 失效。
+
+> 注意：回滚依赖 undo 日志，进程崩溃时无法回滚；AOF 中也未以 MULTI/EXEC 包裹。
+
+---
+
+## 9. 持久化：AOF
+
+`aof/aof.go`：
+
+```go
+aofChan   chan *payload  // 容量 1<<20，异步队列
+pausingAof sync.Mutex    // 重写期间暂停正常写入
+currentDB  int           // 当前库，切库时自动补写 SELECT
+```
+
+写入流程：
+
+```
+SaveCmdLine → aofChan → listenCmd（后台协程）→ writeAof
+  ├─ 库号变化 → 先写 SELECT
+  ├─ 写命令字节到文件
+  └─ appendfsync=always 时立即 fsync；everysec 由定时器每秒 fsync；no 交给 OS
+```
+
+重写（`aof/rewrite.go`）：
+
+```
+StartRewrite（暂停写入 + 记录当前文件大小）
+  → DoRewrite：把当前数据写成最小命令集到 tmp 文件
+     （fork 式：重写期间的新写入同时追加到 tmp，避免丢命令）
+  → FinishRewrite：tmpFile.Sync() → Rename → fsync(dir) → 重开文件
+```
+
+**崩溃安全**：`tmp → fsync → rename → fsync(dir)`，避免断电后出现「文件名已换、内容为空」的 AOF。
+
+---
+
+## 10. 主从复制
+
+`database/replication_master.go` / `replication_slave.go`：
+
+| 组件 | 作用 |
+|---|---|
+| `replId + offset` | 标识一次复制流及进度 |
+| `replBacklog` | 环形缓冲，**上限 10MB**，断线重连时做增量同步 |
+| `PSYNC` | 全量（发 RDB）或增量（发 backlog） |
+| `REPLCONF ACK` | 从节点周期上报已处理 offset |
+
+语义：**异步复制**——主节点写入 backlog 后立即回客户端，不等 ACK。
+因此主节点故障时可能丢「尚未传到从节点」的尾部数据。
+
+---
+
+## 11. 集群实现要点
+
+| 机制 | 实现 |
+|---|---|
+| 分片 | **1024 slot**，`CRC32(hashtag) % 1024`；支持 `{tag}` |
+| 路由 | `Relay`：目标是自己则本地执行，否则从连接池借客户端转发 |
+| 元数据 | Raft（hashicorp/raft + bbolt）复制 slot 归属、节点、主从、迁移/故障事件 |
+| 迁移 | dirtyKeys 记录 + 收尾加锁补传，保证迁移期间不丢写 |
+| 事务 | TCC（Try/Confirm/Cancel）处理跨 slot 的 mset/del/rename |
+| 故障转移 | 心跳超时（10s）→ 新 leader **按 repl_offset 选最新副本** → 提升 → Raft 提议切路由 |
+| 写屏障 | `cluster-fencing-timeout`：失联超时后拒绝写，防脑裂 |
+| 连接工厂 | `dict.MakeConcurrent` 存连接池；finalizer 正确关闭被淘汰连接 |
+
+详细时序见 `docs/cluster-design.md`。
+
+---
+
+## 12. 性能工程（实测）
+
+| 优化前 | 优化后 |
+|---|---|
+| SET P=32：237,807 QPS | **468,188 QPS** |
+| GET P=32：— | **651,205 QPS** |
+| Syscall 占 CPU 49.7% | **9.4%** |
+
+其余实测：
+
+| 维度 | 数据 |
+|---|---|
+| 并发拐点 | c=1: 25k → c=50: 136k → c=400: 186k（p99 5.8ms） |
+| value 大小 | 10B: 510k → 10KB: 138k → 100KB: 28k（≈2.8GB/s） |
+| 每 key 内存 | 1M keys 增量 ≈ 559 B/key |
+| maxclients=10 | 20 连接 → 10 成功 / 10 拒绝 |
+| maxmemory=50MB | 超限写拒绝、读放行 |
+
+---
+
+## 13. 可靠性工程
+
+| 能力 | 实现 |
+|---|---|
+| 连接上限 | accept 路径校验 `maxclients`（std/gnet 双实现） |
+| 内存上限 | 200ms 采样 `HeapAlloc`，超限按 noeviction 拒绝写 |
+| AOF 崩溃安全 | 重写 tmp→fsync→rename→fsync(dir) |
+| 配置健壮性 | 缺 `appendfilename` 回退默认名而非 panic |
+| 集群防脑裂 | 写屏障（fencing） |
+| 竞态 | `-race` 覆盖 datastruct / tcp / std server / cluster（gnet 库自身除外） |
+
+---
+
+## 14. 关键代码路径速查
+
+| 主题 | 文件:位置 |
+|---|---|
+| accept / maxclients | `tcp/server.go` `ListenAndServe` |
+| 命令循环与批 flush | `redis/server/std/server.go` `Handle` |
+| 输出缓冲 / 幂等关闭 | `redis/connection/conn.go` |
+| RESP 解析 | `redis/parser/parser.go` `parse0` |
+| 命令表 | `database/router.go` |
+| 执行入口 | `database/server.go` `Exec` |
+| 多库 / TTL / 版本 | `database/database.go` |
+| 分片字典 | `datastruct/dict/concurrent.go` |
+| 键级锁排序 | `datastruct/lock/lock_map.go` `toLockIndices` |
+| quicklist | `datastruct/list/quicklist.go` |
+| 跳表 | `datastruct/sortedset/skiplist.go` |
+| 事务 | `database/transaction.go` |
+| AOF | `aof/aof.go`、`aof/rewrite.go` |
+| 复制 | `database/replication_master.go`、`replication_slave.go` |
+| 集群路由 | `cluster/core/utils.go` `Relay` |
+| 选主 / 写屏障 | `cluster/core/replica_manager.go`、`fencing.go` |
+| 迁移 | `cluster/core/migration.go` |
+| Raft FSM | `cluster/raft/fsm.go` |

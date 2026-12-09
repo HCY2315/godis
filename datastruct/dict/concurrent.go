@@ -1,13 +1,14 @@
 package dict
 
 import (
-	"github.com/hdt3213/godis/lib/wildcard"
 	"math"
 	"math/rand"
 	"sort"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/hdt3213/godis/lib/wildcard"
 )
 
 // ConcurrentDict —— 命名含义：并发字典。
@@ -67,6 +68,8 @@ func MakeConcurrent(shardCount int) *ConcurrentDict {
 		}
 	}
 	// 把期望分片数规整成 2 的幂，再依次创建各分片
+	// example in:10 → out:16      17 → 32      100 → 128      16 → 16
+	// shardCount = 65536 分片约 5.5MB
 	shardCount = computeCapacity(shardCount)
 	table := make([]*shard, shardCount)
 	for i := 0; i < shardCount; i++ {

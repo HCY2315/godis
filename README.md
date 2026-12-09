@@ -111,6 +111,14 @@ MSET (10 keys): 88417.33 requests per second, p50=3.687 msec
 
 ## Read My Code
 
+### Architecture & Internals
+
+- **Architecture diagram**: [docs/architecture.svg](./docs/architecture.svg) · [explained](./docs/architecture.md)
+- **Implementation details**: [docs/internals.md](./docs/internals.md) — concurrency model, IO buffering, locking, AOF, replication
+- **Cluster design**: [docs/cluster-design.md](./docs/cluster-design.md) — slots, Raft, migration, failover, consistency
+
+![Godis Architecture](./docs/architecture.svg)
+
 If you want to read my code in this repository, here is a simple guidance.
 
 - project root: only the entry point

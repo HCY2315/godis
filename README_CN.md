@@ -102,6 +102,14 @@ MSET (10 keys): 88417.33 requests per second, p50=3.687 msec
 
 ## 如何阅读源码
 
+### 架构与实现文档
+
+- **架构图**：[docs/architecture.svg](./docs/architecture.svg) · [文字说明](./docs/architecture.md)
+- **技术实现细节**：[docs/internals.md](./docs/internals.md) —— 并发模型、IO 缓冲、加锁、AOF、复制
+- **集群设计**：[docs/cluster-design.md](./docs/cluster-design.md) —— slot、Raft、迁移、故障转移、一致性
+
+![Godis 架构图](./docs/architecture.svg)
+
 本项目的目录结构:
 
 - 根目录: main 函数，执行入口
