@@ -337,14 +337,18 @@ Try      → 各节点预执行（记录 undo 信息）
 # 启动
 CONFIG=example.conf ./godis-linux &
 
-# 使用 redis-benchmark（与 Redis 官方口径一致，便于对比）
+# 使用 redis-benchmark（同一工具、同一参数，便于横向参考）
 redis-benchmark -p 6399 -c 50 -n 1000000 -t set,get,incr,lpush,rpop,sadd,zadd
 redis-benchmark -p 6399 -c 50 -n 1000000 -P 16 -t set,get   # pipeline
 ```
 
 **关注指标**：QPS、p50 / p99 延迟、内存占用、goroutine 数。
 
-### 11.2 与 Redis 对比
+### 11.2 与 Redis 的横向参考（非等价对比）
+
+> ⚠️ 这里的对比**只用于量级参考**，不能当作「谁更好」的结论：
+> Godis 是多协程并发、Redis 是单线程执行命令；两者的部署形态、内存模型、命令子集都不同。
+> 真要比较，必须保证：同机器、同客户端、同 value 大小、同 pipeline 深度，且双方都关闭持久化。
 
 同样参数对 Redis 官方服务器跑一遍，记录：
 
@@ -403,6 +407,8 @@ go test -count=20 ./cluster/...   # 反复跑，排查 flaky
 > 测试环境：本机 Linux / amd64，Godis 由 `go build` 本地构建。
 > 压测工具：自研 RESP 直连客户端（并发连接 + 延迟分位统计），
 > 避免引入 `redis-benchmark` 之外的变量；数值为**本机参考值**，不代表生产硬件水平。
+>
+> 本章数据均为 **Godis 自身测量，未与 Redis 横向对比**；跨实现对比只能作量级参考（见 11.2）。
 
 ### 12.1 单机（50 并发，value=100B，keySpace=10000）
 

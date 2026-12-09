@@ -1,6 +1,6 @@
 // sortedset.go：有序集合（ZSET 命令底层），对应 Redis 的 ZSET。
 //
-// 经典“双结构”设计（与 Redis 一致）：
+// 经典“双结构”设计（沿用 Redis 的思路，不代表实现与参数完全相同）：
 //   - dict（map[string]*Element）：member -> 元素，O(1) 按成员查分值；
 //   - skiplist：按 (score, member) 有序，支持排名(ZRANK)/区间(ZRANGEBYSCORE)等 O(log n) 操作。
 //

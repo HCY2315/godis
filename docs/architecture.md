@@ -3,6 +3,7 @@
 > 配套图：`docs/architecture.svg`（Graphviz 生成，源文件 `docs/architecture.dot`）
 > 集群深入设计见：`docs/cluster-design.md`
 > 具体实现细节（并发、IO、锁、AOF、复制）见：`docs/internals.md`
+> 与 Redis 的差异（兼容边界）见：`docs/vs-redis.md`
 
 ![Godis 整体架构](./architecture.svg)
 

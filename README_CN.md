@@ -107,6 +107,7 @@ MSET (10 keys): 88417.33 requests per second, p50=3.687 msec
 - **架构图**：[docs/architecture.svg](./docs/architecture.svg) · [文字说明](./docs/architecture.md)
 - **技术实现细节**：[docs/internals.md](./docs/internals.md) —— 并发模型、IO 缓冲、加锁、AOF、复制
 - **集群设计**：[docs/cluster-design.md](./docs/cluster-design.md) —— slot、Raft、迁移、故障转移、一致性
+- **与 Redis 的差异**：[docs/vs-redis.md](./docs/vs-redis.md) —— 哪些兼容、哪些**不兼容**
 
 ![Godis 架构图](./docs/architecture.svg)
 

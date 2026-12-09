@@ -193,7 +193,8 @@ type DB struct {
 - 分片数是**向上取整到 2 的幂**（最小 16），用 `(len-1) & hash` 代替取模；
 - 每个 shard 是 `map + sync.RWMutex`；
 - key 用 FNV-1a 哈希；
-- 相比 Redis 单线程，天然能利用多核（同 key 仍会竞争同一分片）。
+- 架构差异：Redis 单线程执行命令，Godis 用「分片 + 多协程」获得多核扩展能力。
+  这是**设计差异，不是性能结论**（实测见 `cluster-design.md` 第 14 节）；同 key 仍会竞争同一分片。
 
 ### 5.4 键级锁：排序防死锁
 

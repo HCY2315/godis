@@ -76,6 +76,8 @@ func NewStandaloneServer() *Server {
 		holder.Store(singleDB)
 		server.dbSet[i] = holder
 	}
+
+	// 就是 Redis 发布订阅（Pub/Sub）的中枢——一张「频道 → 订阅者列表」的全局注册表
 	server.hub = pubsub.MakeHub()
 
 	// ========== AOF 初始化（持久化阶段）==========

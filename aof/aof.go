@@ -50,7 +50,8 @@ const (
 const (
 	// FsyncAlways —— 每条命令都 fsync：最安全，但受磁盘 IOPS 限制，是性能杀手。
 	FsyncAlways = "always"
-	// FsyncEverySec —— 每秒 fsync 一次：性能与安全的折中（Redis 默认）。
+	// FsyncEverySec —— 每秒 fsync 一次：性能与安全的折中。
+	// 这也是 Redis 的默认值；Godis 示例配置采用同一策略，但属于各自独立的取舍。
 	FsyncEverySec = "everysec"
 	// FsyncNo —— 交给操作系统决定何时 fsync：最快，最不安全。
 	FsyncNo = "no"
@@ -109,6 +110,7 @@ type Persister struct {
 //
 // 流程：先（可选）LoadAof 重放旧命令 → 以追加方式打开文件 → 起后台 goroutine 串行写盘 →
 // 若是 everysec 策略再起一个每秒 fsync 的定时任务。
+// 它名义上叫"AOF 持久化器"，但实际是 Godis 的「写命令流中枢」：AOF 落盘、RDB 生成、AOF 重写、主从复制，四条链路都从它这里过。
 func NewPersister(db database.DBEngine, filename string, load bool, fsync string, tmpDBMaker func() database.DBEngine) (*Persister, error) {
 	persister := &Persister{}
 	persister.aofFilename = filename

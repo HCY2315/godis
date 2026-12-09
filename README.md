@@ -116,6 +116,7 @@ MSET (10 keys): 88417.33 requests per second, p50=3.687 msec
 - **Architecture diagram**: [docs/architecture.svg](./docs/architecture.svg) · [explained](./docs/architecture.md)
 - **Implementation details**: [docs/internals.md](./docs/internals.md) — concurrency model, IO buffering, locking, AOF, replication
 - **Cluster design**: [docs/cluster-design.md](./docs/cluster-design.md) — slots, Raft, migration, failover, consistency
+- **Godis vs Redis**: [docs/vs-redis.md](./docs/vs-redis.md) — what is compatible and what is **not**
 
 ![Godis Architecture](./docs/architecture.svg)
 
