@@ -4,10 +4,11 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"github.com/hdt3213/rdb/lzf"
 	"math"
 	"strconv"
 	"unicode"
+
+	"github.com/hdt3213/rdb/lzf"
 )
 
 const (
@@ -15,8 +16,8 @@ const (
 	len14Bit     = 1
 	len32or64Bit = 2
 	lenSpecial   = 3
-	len32Bit     = 0x80
-	len64Bit     = 0x81
+	len32Bit     = 0x80 // 二进制 1000 0000
+	len64Bit     = 0x81 // 二进制 1000 0001
 
 	encodeInt8  = 0
 	encodeInt16 = 1
