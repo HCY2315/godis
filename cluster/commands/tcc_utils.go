@@ -114,9 +114,9 @@ func doTcc(cluster *core.Cluster, c redis.Connection, tx *TccTx) (map[string]red
 		result[node] = reply
 	}
 
-	// 所有参与者都确认后立即删除决定；失败也不影响正确性，
-	// leader 的恢复协程会在后续轮次补上。
-	_ = cluster.FinishTccDecision(txId)
+	// 所有参与者都确认后把决定放入后台批量删除队列：
+	// 不阻塞客户端路径，也避免每条事务多一次 Raft 共识。
+	cluster.QueueTccFinish(txId)
 	return result, nil
 }
 

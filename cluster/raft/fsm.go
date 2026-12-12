@@ -106,7 +106,8 @@ type LogEntry struct {
 	FailoverTask  *FailoverTask
 	JoinTask      *JoinTask
 	TccDecision   *TccDecision `json:"TccDecision,omitempty"`
-	TccTxID       string       `json:"TccTxID,omitempty"`
+	TccTxID       string       `json:"TccTxID,omitempty"`  // 兼容单条删除
+	TccTxIDs      []string     `json:"TccTxIDs,omitempty"` // 批量删除
 }
 
 // Apply —— 用途：raft 日志被多数节点提交后回调，按事件类型更新集群元数据。
@@ -162,7 +163,12 @@ func (fsm *FSM) Apply(log *raft.Log) interface{} {
 			fsm.TccDecisions[entry.TccDecision.ID] = entry.TccDecision
 		}
 	} else if entry.Event == EventTccFinish {
-		delete(fsm.TccDecisions, entry.TccTxID)
+		if entry.TccTxID != "" {
+			delete(fsm.TccDecisions, entry.TccTxID)
+		}
+		for _, id := range entry.TccTxIDs {
+			delete(fsm.TccDecisions, id)
+		}
 	}
 	if fsm.changed != nil {
 		fsm.changed(fsm)

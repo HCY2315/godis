@@ -96,7 +96,7 @@ func execRename(cluster *core.Cluster, c redis.Connection, cmdLine CmdLine) redi
 			return protocol.MakeErrReply("commit pending, will be retried: " + err.Error())
 		}
 	}
-	_ = cluster.FinishTccDecision(txID)
+	cluster.QueueTccFinish(txID)
 	return protocol.MakeOkReply()
 }
 
@@ -168,7 +168,7 @@ func execRenameNx(cluster *core.Cluster, c redis.Connection, cmdLine CmdLine) re
 			return protocol.MakeErrReply("commit pending, will be retried: " + err.Error())
 		}
 	}
-	_ = cluster.FinishTccDecision(txID)
+	cluster.QueueTccFinish(txID)
 	return protocol.MakeIntReply(1)
 }
 

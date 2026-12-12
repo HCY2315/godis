@@ -337,19 +337,77 @@ func (cluster *Cluster) ProposeTccDecision(decision *TccDecision) error {
 	return cluster.forwardToLeader(utils.ToCmdLine(tccProposeCommand, string(payload)))
 }
 
-// FinishTccDecision 在所有参与者确认后删除决定，避免 Raft 状态无限增长。
+// QueueTccFinish 把「事务已完成」放入本地队列，由后台批量写 Raft。
+//
+// 为什么不在客户端路径上直接 Propose：
+//
+//	每条跨节点事务额外一次共识会把 TCC 吞吐再砍一半；
+//	而「删除决定」晚几百毫秒完全不影响正确性 ——
+//	leader 的恢复协程会重复 commit（幂等），最终也会清理。
+func (cluster *Cluster) QueueTccFinish(txId string) {
+	if cluster.tccFinishCh == nil {
+		return
+	}
+	select {
+	case cluster.tccFinishCh <- txId:
+	default:
+		// 队列满：丢弃即可，恢复协程仍能兜底清理。
+	}
+}
+
+// FinishTccDecision 同步删除单个决定（保留给恢复/测试使用）。
 func (cluster *Cluster) FinishTccDecision(txId string) error {
-	if cluster.raftNode == nil {
+	return cluster.finishTccDecisions([]string{txId})
+}
+
+// finishTccDecisions 批量删除已完成的事务决定。
+func (cluster *Cluster) finishTccDecisions(txIds []string) error {
+	if cluster.raftNode == nil || len(txIds) == 0 {
 		return nil
 	}
 	if cluster.isRaftLeader() {
 		_, err := cluster.raftNode.Propose(&raft.LogEntry{
-			Event:   raft.EventTccFinish,
-			TccTxID: txId,
+			Event:    raft.EventTccFinish,
+			TccTxIDs: txIds,
 		})
 		return err
 	}
-	return cluster.forwardToLeader(utils.ToCmdLine(tccFinishCommand, txId))
+	payload, err := json.Marshal(txIds)
+	if err != nil {
+		return err
+	}
+	return cluster.forwardToLeader(utils.ToCmdLine(tccFinishCommand, string(payload)))
+}
+
+// tccFinishLoop 后台消费 QueueTccFinish：攒够 256 条或每 200ms 批量提交一次。
+func (cluster *Cluster) tccFinishLoop() {
+	ticker := time.NewTicker(200 * time.Millisecond)
+	defer ticker.Stop()
+	buf := make([]string, 0, 256)
+	flush := func() {
+		if len(buf) == 0 {
+			return
+		}
+		batch := append([]string(nil), buf...)
+		buf = buf[:0]
+		if err := cluster.finishTccDecisions(batch); err != nil {
+			logger.Infof("finish tcc decisions failed: %v", err)
+		}
+	}
+	for {
+		select {
+		case txId := <-cluster.tccFinishCh:
+			buf = append(buf, txId)
+			if len(buf) >= 256 {
+				flush()
+			}
+		case <-ticker.C:
+			flush()
+		case <-cluster.closeChan:
+			flush()
+			return
+		}
+	}
 }
 
 // forwardToLeader 把内部命令转发给当前 raft leader。
@@ -418,9 +476,14 @@ func execTccFinish(cluster *Cluster, c redis.Connection, cmdLine CmdLine) redis.
 		}
 		return protocol.MakeOkReply()
 	}
+	ids := make([]string, 0, 1)
+	if err := json.Unmarshal(cmdLine[1], &ids); err != nil || len(ids) == 0 {
+		// 兼容旧的单条格式
+		ids = []string{string(cmdLine[1])}
+	}
 	if _, err := cluster.raftNode.Propose(&raft.LogEntry{
-		Event:   raft.EventTccFinish,
-		TccTxID: string(cmdLine[1]),
+		Event:    raft.EventTccFinish,
+		TccTxIDs: ids,
 	}); err != nil {
 		return protocol.MakeErrReply("ERR " + err.Error())
 	}
@@ -464,6 +527,7 @@ func (cluster *Cluster) doTccRecovery() {
 	if cluster.raftNode == nil {
 		return
 	}
+	completed := make([]string, 0, 8)
 	for _, decision := range cluster.raftNode.FSM.ListTccDecisions() {
 		if decision == nil || decision.ID == "" {
 			continue
@@ -485,9 +549,18 @@ func (cluster *Cluster) doTccRecovery() {
 			continue
 		}
 		if cluster.tryCompleteTcc(decision) {
-			if err := cluster.FinishTccDecision(decision.ID); err != nil {
-				logger.Errorf("finish tcc decision %s failed: %v", decision.ID, err)
+			completed = append(completed, decision.ID)
+			if len(completed) >= 256 {
+				if err := cluster.finishTccDecisions(completed); err != nil {
+					logger.Errorf("finish tcc decisions failed: %v", err)
+				}
+				completed = completed[:0]
 			}
+		}
+	}
+	if len(completed) > 0 {
+		if err := cluster.finishTccDecisions(completed); err != nil {
+			logger.Errorf("finish tcc decisions failed: %v", err)
 		}
 	}
 }

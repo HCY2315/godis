@@ -49,6 +49,10 @@ type Cluster struct {
 	id_               string // 仅测试用
 
 	// lastLeaderContact 最近一次成功联系到 raft leader 的时间（UnixNano，原子访问）。
+	// tccFinishCh 异步批量提交「事务已完成」事件，避免每条跨节点事务
+	// 都在客户端路径上多做一次 Raft 共识。
+	tccFinishCh chan string
+
 	// 写屏障（fencing）用它判断本节点是否可能已被网络隔离。
 	lastLeaderContact int64
 	// fencingTimeout 写屏障超时；<=0 表示关闭写屏障。
@@ -104,6 +108,7 @@ func NewCluster(cfg *Config) (*Cluster, error) {
 		transactions:    newTransactionManager(),
 		replicaManager:  newReplicaManager(),
 		closeChan:       make(chan struct{}),
+		tccFinishCh:     make(chan string, 4096),
 	}
 	cluster.pickNodeImpl = func(slotID uint32) string {
 		return defaultPickNodeImpl(cluster, slotID)
@@ -173,6 +178,7 @@ func NewCluster(cfg *Config) (*Cluster, error) {
 	cluster.slogLogger = dbimpl.NewSlowLogger(config.Properties.SlowLogMaxLen, config.Properties.SlowLogSlowerThan)
 
 	go cluster.clusterCron()
+	go cluster.tccFinishLoop()
 	return cluster, nil
 }
 
