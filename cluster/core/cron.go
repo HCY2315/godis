@@ -31,6 +31,8 @@ func (cluster *Cluster) clusterCron() {
 					go func() {
 						cluster.doFailoverCheck()
 						cluster.doRebalance()
+						// 恢复「已写入 Raft、但尚未在所有参与者完成」的 TCC 事务。
+						cluster.doTccRecovery()
 						atomic.StoreInt32(&running, 0)
 					}()
 				}

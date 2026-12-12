@@ -86,15 +86,30 @@ func doTcc(cluster *core.Cluster, c redis.Connection, tx *TccTx) (map[string]red
 		}
 	}
 
+	// 所有参与者 prepare 成功。先把「提交」决定写入 Raft，这是整个事务的提交点：
+	//   - 写入失败：还没有任何节点提交，安全回滚；
+	//   - 写入成功：无论协调者是否崩溃，leader 的恢复协程都会把 commit 重发到所有参与者。
+	decision := &core.TccDecision{
+		ID:           txId,
+		Commit:       true,
+		Participants: nodes,
+		Cmds:         tx.cmdLines,
+	}
+	if err := cluster.ProposeTccDecision(decision); err != nil {
+		requestRollback(cluster, c, txId, tx.routeMap)
+		return nil, protocol.MakeErrReply("persist tcc decision failed: " + err.Error())
+	}
+
 	// send commit request
-	commiteCmd := utils.ToCmdLine("commit", txId)
+	commitCmd := utils.ToCmdLine("commit", txId)
 	result := make(map[string]redis.Reply)
 	// 与 prepare 保持相同顺序
 	for _, node := range nodes {
-		reply := cluster.Relay(node, c, commiteCmd)
+		reply := cluster.Relay(node, c, commitCmd)
 		if err := protocol.Try2ErrorReply(reply); err != nil {
-			requestRollback(cluster, c, txId, tx.routeMap)
-			return nil, protocol.MakeErrReply("commit failed: " + err.Error())
+			// 决定已持久化，绝对不能回滚；交给 leader 恢复协程继续重试。
+			// 客户端可能收到错误，但事务最终会提交；重试是幂等的。
+			return nil, protocol.MakeErrReply("commit pending, will be retried: " + err.Error())
 		}
 		result[node] = reply
 	}

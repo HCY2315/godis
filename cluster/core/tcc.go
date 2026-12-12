@@ -161,12 +161,37 @@ func execCommit(cluster *Cluster, c redis.Connection, cmdLine CmdLine) redis.Rep
 	tx := cluster.transactions.txs[txId]
 	if tx == nil {
 		cluster.transactions.mu.Unlock()
-		return protocol.MakeErrReply("transaction not found")
+		// 参与者可能在 prepare 之后重启过，内存中的事务状态已丢失。
+		// 只要 Raft 里已经有 commit 决定，就按决定中的真实命令补做一次，
+		// 否则会出现「协调者认为已提交、该节点却没有写入」的部分提交。
+		return cluster.applyCommittedTcc(c, txId)
 	}
-	if tx.committing || !tx.hasLock {
-		// 正在提交，或已被看门狗回滚
+	if tx.committed {
+		// 恢复协程会重复发送 commit，已提交直接返回成功。
 		cluster.transactions.mu.Unlock()
-		return protocol.MakeErrReply("transaction is not prepared")
+		return protocol.MakeOkReply()
+	}
+	if tx.committing {
+		cluster.transactions.mu.Unlock()
+		return protocol.MakeErrReply("transaction is resolving")
+	}
+	if !tx.hasLock {
+		// 看门狗可能已释放锁。若没有持久化的 commit 决定，事务就是被放弃了；
+		// 若有决定，则本节点必须继续提交 —— 限时重新加锁。
+		if !cluster.hasCommitDecision(txId) {
+			cluster.transactions.mu.Unlock()
+			return protocol.MakeErrReply("transaction is not prepared")
+		}
+		cluster.transactions.mu.Unlock()
+		deadline := time.Now().Add(tccLockTimeout)
+		for !cluster.db.TryRWLocks(0, tx.writeKeys, tx.readKeys) {
+			if time.Now().After(deadline) {
+				return protocol.MakeErrReply("ERR tcc lock timeout")
+			}
+			time.Sleep(2 * time.Millisecond)
+		}
+		cluster.transactions.mu.Lock()
+		tx.hasLock = true
 	}
 	tx.committing = true
 	cluster.transactions.mu.Unlock()
@@ -178,10 +203,12 @@ func execCommit(cluster *Cluster, c redis.Connection, cmdLine CmdLine) redis.Rep
 	cluster.transactions.mu.Lock()
 	tx.hasLock = false
 	tx.committing = false
+	if !protocol.IsErrorReply(resp) {
+		tx.committed = true
+	}
 	cluster.transactions.mu.Unlock()
 
 	if protocol.IsErrorReply(resp) {
-		// do not delete transaction, waiting rollback
 		return resp
 	}
 
@@ -205,7 +232,20 @@ func execRollback(cluster *Cluster, c redis.Connection, cmdLine CmdLine) redis.R
 	tx := cluster.transactions.txs[txId]
 	if tx == nil {
 		cluster.transactions.mu.Unlock()
-		return protocol.MakeErrReply("transaction not found")
+		// 已提交的决定绝不能被回滚；否则会造成「一部分节点提交、一部分回滚」。
+		if cluster.hasCommitDecision(txId) {
+			return protocol.MakeErrReply("transaction already committed")
+		}
+		// 本来就没有可回滚的状态（prepare 未成功 / 已回滚 / 已过期）。
+		return protocol.MakeOkReply()
+	}
+	if tx.committed {
+		cluster.transactions.mu.Unlock()
+		return protocol.MakeErrReply("transaction already committed")
+	}
+	if tx.rolledBack {
+		cluster.transactions.mu.Unlock()
+		return protocol.MakeOkReply()
 	}
 	if tx.committing {
 		cluster.transactions.mu.Unlock()
@@ -236,6 +276,8 @@ func execRollback(cluster *Cluster, c redis.Connection, cmdLine CmdLine) redis.R
 
 	// delete transaction
 	cluster.transactions.mu.Lock()
+	tx.hasLock = false
+	tx.rolledBack = true
 	delete(cluster.transactions.txs, txId)
 	cluster.transactions.mu.Unlock()
 
@@ -260,6 +302,201 @@ func (cluster *Cluster) abortStaleTx(txId string) {
 	// 在锁外释放 key 锁，避免与其它事务的加锁路径形成锁序问题
 	cluster.db.RWUnLocks(0, writeKeys, readKeys)
 	logger.Warn("abort stale tcc transaction: " + txId)
+}
+
+// ---------- TCC 决定的 Raft 持久化与恢复 ----------
+
+// ProposeTccDecision 把一次 TCC 事务的最终决定写入 Raft。
+//
+// 关键点：这是整个事务的「提交点」。
+//   - 决定写入成功之前，任何节点都不会提交数据；失败则安全回滚；
+//   - 决定写入成功之后，事务只能朝决定的方向走，由恢复协程保证最终完成。
+//
+// 没有 Raft（单元测试/单机集群实现）时直接返回 nil，退化为旧的内存事务行为。
+func (cluster *Cluster) ProposeTccDecision(decision *TccDecision) error {
+	if cluster.raftNode == nil {
+		return nil
+	}
+	if decision.CreatedAt == 0 {
+		decision.CreatedAt = time.Now().UnixNano()
+	}
+	if cluster.isRaftLeader() {
+		_, err := cluster.raftNode.Propose(&raft.LogEntry{
+			Event:       raft.EventTccDecision,
+			TccDecision: decision,
+		})
+		return err
+	}
+	payload, err := json.Marshal(decision)
+	if err != nil {
+		return err
+	}
+	return cluster.forwardToLeader(utils.ToCmdLine(tccProposeCommand, string(payload)))
+}
+
+// FinishTccDecision 在所有参与者确认后删除决定，避免 Raft 状态无限增长。
+func (cluster *Cluster) FinishTccDecision(txId string) error {
+	if cluster.raftNode == nil {
+		return nil
+	}
+	if cluster.isRaftLeader() {
+		_, err := cluster.raftNode.Propose(&raft.LogEntry{
+			Event:   raft.EventTccFinish,
+			TccTxID: txId,
+		})
+		return err
+	}
+	return cluster.forwardToLeader(utils.ToCmdLine(tccFinishCommand, txId))
+}
+
+// forwardToLeader 把内部命令转发给当前 raft leader。
+func (cluster *Cluster) forwardToLeader(cmdLine CmdLine) error {
+	leaderConn, err := cluster.BorrowLeaderClient()
+	if err != nil {
+		return err
+	}
+	defer func() {
+		_ = cluster.connections.ReturnPeerClient(leaderConn)
+	}()
+	resp := leaderConn.Send(cmdLine)
+	if errReply := protocol.Try2ErrorReply(resp); errReply != nil {
+		return errors.New(errReply.Error())
+	}
+	return nil
+}
+
+// execTccPropose 处理来自协调者/其它节点的「记录事务决定」请求。
+// 非 leader 节点会把它转发给 leader；真正写 Raft 的只有 leader。
+func execTccPropose(cluster *Cluster, c redis.Connection, cmdLine CmdLine) redis.Reply {
+	if len(cmdLine) != 2 {
+		return protocol.MakeArgNumErrReply(tccProposeCommand)
+	}
+	if cluster.raftNode == nil {
+		return protocol.MakeErrReply("ERR raft is not enabled")
+	}
+	if cluster.raftNode.State() != raft.Leader {
+		if err := cluster.forwardToLeader(cmdLine); err != nil {
+			return protocol.MakeErrReply("ERR " + err.Error())
+		}
+		return protocol.MakeOkReply()
+	}
+	decision := &TccDecision{}
+	if err := json.Unmarshal(cmdLine[1], decision); err != nil {
+		return protocol.MakeErrReply("ERR invalid tcc decision: " + err.Error())
+	}
+	if decision.ID == "" {
+		return protocol.MakeErrReply("ERR tcc decision id is required")
+	}
+	if _, err := cluster.raftNode.Propose(&raft.LogEntry{
+		Event:       raft.EventTccDecision,
+		TccDecision: decision,
+	}); err != nil {
+		return protocol.MakeErrReply("ERR " + err.Error())
+	}
+	return protocol.MakeOkReply()
+}
+
+// execTccFinish 处理「事务已完成」的请求（同样只能由 leader 写 Raft）。
+func execTccFinish(cluster *Cluster, c redis.Connection, cmdLine CmdLine) redis.Reply {
+	if len(cmdLine) != 2 {
+		return protocol.MakeArgNumErrReply(tccFinishCommand)
+	}
+	if cluster.raftNode == nil {
+		return protocol.MakeErrReply("ERR raft is not enabled")
+	}
+	if cluster.raftNode.State() != raft.Leader {
+		if err := cluster.forwardToLeader(cmdLine); err != nil {
+			return protocol.MakeErrReply("ERR " + err.Error())
+		}
+		return protocol.MakeOkReply()
+	}
+	if _, err := cluster.raftNode.Propose(&raft.LogEntry{
+		Event:   raft.EventTccFinish,
+		TccTxID: string(cmdLine[1]),
+	}); err != nil {
+		return protocol.MakeErrReply("ERR " + err.Error())
+	}
+	return protocol.MakeOkReply()
+}
+
+// applyCommittedTcc 在参与者丢失了内存事务状态时，按 Raft 中的 commit 决定补做。
+// 这是「参与者重启」场景下避免部分提交的最后一道保险。
+func (cluster *Cluster) applyCommittedTcc(c redis.Connection, txId string) redis.Reply {
+	if cluster.raftNode == nil {
+		return protocol.MakeErrReply("transaction not found")
+	}
+	decision := cluster.raftNode.FSM.GetTccDecision(txId)
+	if decision == nil || !decision.Commit {
+		return protocol.MakeErrReply("transaction not found")
+	}
+	cmd, ok := decision.Cmds[cluster.SelfID()]
+	if !ok || len(cmd) == 0 {
+		// 本节点不是参与者（或该命令为空），无需补做。
+		return protocol.MakeOkReply()
+	}
+	logger.Infof("tcc participant lost prepared state, replay commit from raft decision: %s", txId)
+	return cluster.db.Exec(c, cmd)
+}
+
+// hasCommitDecision 查询 Raft 中是否存在该事务的 commit 决定。
+func (cluster *Cluster) hasCommitDecision(txId string) bool {
+	if cluster.raftNode == nil {
+		return false
+	}
+	decision := cluster.raftNode.FSM.GetTccDecision(txId)
+	return decision != nil && decision.Commit
+}
+
+// doTccRecovery 由 raft leader 周期调用：
+// 扫描尚未完成的 commit 决定，向所有参与者重发 commit，全部确认后删除决定。
+//
+// 为什么放在 leader：leader 是唯一的元数据权威，避免多个节点同时驱动同一事务
+// 造成重复执行；leader 切换后新 leader 会自然接管。
+func (cluster *Cluster) doTccRecovery() {
+	if cluster.raftNode == nil {
+		return
+	}
+	for _, decision := range cluster.raftNode.FSM.ListTccDecisions() {
+		if decision == nil || decision.ID == "" {
+			continue
+		}
+		age := time.Since(time.Unix(0, decision.CreatedAt))
+		if decision.CreatedAt == 0 || age < tccRecoveryDelay {
+			// 给前台正常 commit 留出时间。
+			continue
+		}
+		if age > tccDecisionMaxAge {
+			logger.Errorf("tcc decision %s exceeded max age %v, give up recovery", decision.ID, tccDecisionMaxAge)
+			_ = cluster.FinishTccDecision(decision.ID)
+			continue
+		}
+		if cluster.tryCompleteTcc(decision) {
+			if err := cluster.FinishTccDecision(decision.ID); err != nil {
+				logger.Errorf("finish tcc decision %s failed: %v", decision.ID, err)
+			}
+		}
+	}
+}
+
+// tryCompleteTcc 向所有参与者重发 commit；全部成功返回 true。
+func (cluster *Cluster) tryCompleteTcc(decision *TccDecision) bool {
+	allDone := true
+	for _, node := range decision.Participants {
+		cmdLine := utils.ToCmdLine("commit", decision.ID)
+		var reply redis.Reply
+		if node == cluster.SelfID() {
+			// 本地调用直接走命令函数，避免伪造连接的认证/DB 索引问题。
+			reply = execCommit(cluster, connection.NewFakeConn(), cmdLine)
+		} else {
+			// Relay 在 peer != self 时不会使用 c，可以传 nil。
+			reply = cluster.Relay(node, nil, cmdLine)
+		}
+		if protocol.IsErrorReply(reply) {
+			allDone = false
+			logger.Infof("tcc recover commit %s to %s failed: %v", decision.ID, node, reply)
+		}
+	}
+	return allDone
 }
 
 var prepareFuncs = make(map[string]CmdFunc)
