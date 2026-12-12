@@ -284,11 +284,13 @@ func nodeHasSlots(fields []string) bool {
 }
 
 // waitFailover 等待 victim 的副本接管它的 slot，victim 变为 slave。
-func waitFailover(t *testing.T, seed, victim, newMaster string, timeout time.Duration) {
+func waitFailover(t *testing.T, seed, victim, newMaster string, timeout time.Duration, debugNodes ...*node) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
+	lastLog := time.Now()
+	var text string
 	for time.Now().Before(deadline) {
-		text := clusterNodesText(t, seed)
+		text = clusterNodesText(t, seed)
 		nm := nodeLineFields(text, newMaster)
 		old := nodeLineFields(text, victim)
 		if nm != nil && strings.Contains(nm[2], "master") && nodeHasSlots(nm) {
@@ -296,7 +298,22 @@ func waitFailover(t *testing.T, seed, victim, newMaster string, timeout time.Dur
 				return
 			}
 		}
+		if time.Since(lastLog) > 10*time.Second {
+			t.Logf("waiting failover, CLUSTER NODES:\n%s", text)
+			lastLog = time.Now()
+		}
 		time.Sleep(200 * time.Millisecond)
+	}
+	t.Logf("final CLUSTER NODES:\n%s", text)
+	for _, n := range debugNodes {
+		data, err := os.ReadFile(filepath.Join(n.dir, "server.log"))
+		if err != nil {
+			continue
+		}
+		if len(data) > 4000 {
+			data = data[len(data)-4000:]
+		}
+		t.Logf("--- %s log tail ---\n%s", n.addr, string(data))
 	}
 	t.Fatalf("failover did not complete: %s -> %s", victim, newMaster)
 }
@@ -1003,7 +1020,8 @@ func TestClusterFailover(t *testing.T) {
 	if err := victim.cmd.Process.Kill(); err != nil {
 		t.Fatalf("kill victim: %v", err)
 	}
-	waitFailover(t, seed, victim.addr, newMaster.addr, 60*time.Second)
+	waitFailover(t, seed, victim.addr, newMaster.addr, 60*time.Second,
+		append(masters, replicas...)...)
 
 	// 客户端应能读到全部数据（过程中允许短暂重试）。
 	for i, key := range keys {
