@@ -749,3 +749,7 @@ $ MSET {t}:a v1 {t}:b v2      # hashtag 让 key 同 slot
 - `WAIT n timeout` 可等待至少 n 个副本确认到当前 offset；
 - 副本每秒 ACK 一次，`WAIT` 还会主动 `GETACK` 降低等待延迟；
 - `master_repl_offset` 只反映“已产生”的复制流，`slaveN:offset` 才是“已确认”位置。
+
+跨节点 TCC 事务的提交决定已经写入 Raft：协调者在 commit 阶段崩溃时，
+leader 会继续把所有参与者提交完，避免“部分提交”；参与者重启后也能从
+Raft 状态机里找回真实命令补做。详见 [reliability.md](./reliability.md) 第 4.5 节。

@@ -178,6 +178,96 @@ WAIT 判定   = offset >= 调用时刻的 currentOffset
 
 ---
 
+## 4.5 TCC 事务状态持久化（Raft）
+
+### 4.5.1 旧模型的问题：部分提交
+
+跨节点多键命令（MSET/MGET/RENAME…）使用 TCC（Try-Confirm-Cancel）：
+prepare 在各节点锁住 key 并记录 undo log，全部成功后由协调者逐个发送 commit。
+
+旧实现里「提交决定」只存在于协调者内存中，一旦协调者在提交过程中崩溃：
+
+```
+节点 A：已 commit（数据已写入）
+节点 B：只 prepare（数据未写、锁最终被看门狗释放）
+```
+
+结果是**部分提交**，数据永久不一致。
+
+### 4.5.2 新协议：先持久化决定，再提交
+
+```
+1. 协调者向所有参与者发送 prepare（锁 key、记录 undo log）
+2. 全部成功 → 把 commit 决定写入 Raft（xN 副本持久化）   ← 提交点
+3. 向所有参与者发送 commit（幂等；失败也继续尝试其它节点）
+4. 全部确认后，批量删除决定（异步，不阻塞客户端）
+```
+
+关键点：
+
+- **决定写入 Raft 之前**：没有任何节点提交数据，失败可以安全回滚；
+- **决定写入 Raft 之后**：事务只能提交，绝不允许回滚，由 leader 恢复协程保证最终完成；
+- `commit`/`rollback` 都是幂等的：重复执行安全，恢复协程可以无限重试。
+
+### 4.5.3 崩溃恢复
+
+| 崩溃时机 | 恢复行为 |
+|---|---|
+| prepare 阶段崩溃 | 没有决定，各节点看门狗释放锁，事务安全中止 |
+| 决定已写入、commit 发到一半 | leader 每秒扫描未完成决定，向所有参与者重发 commit |
+| 参与者重启，内存事务丢失 | 从本地 Raft FSM 取出决定中的真实命令，重新加锁并补做 |
+| 协调者节点永久下线 | 新 leader 接管恢复（决定在所有节点都有副本） |
+| 超过 10 分钟仍无法完成 | 记录错误并放弃，避免决定无限增长（需人工介入） |
+
+实现细节：
+
+- Raft FSM 新增 `TccDecisions` 状态（含参与者列表、每方真实命令、创建时间），
+  并纳入快照，节点重启后仍能看到未完成事务；
+- 恢复协程**只在 raft leader** 上运行，避免多个节点重复驱动同一事务；
+- 恢复重放使用「1s 限时加锁 + ExecWithLock」，
+  避免被僵尸事务的 key 锁无限阻塞；
+- commit 失败时**继续提交其它参与者**，防止剩余节点锁住 key 长达 30s，
+  引发锁风暴（这是实测中把吞吐拖垮的元凶，已修复）。
+
+### 4.5.4 运维命令
+
+```bash
+cluster.tcc.stats
+# pending:0
+# pending:1
+# finaltx001:commit:3     # txId:commit|abort:已存在秒数
+```
+
+`pending:0` 表示没有悬挂事务。生产建议纳入监控：持续非零或年龄持续增长需要告警。
+
+### 4.5.5 代价
+
+每次跨节点事务需要 **1 次 Raft 共识**（删除决定已改为异步批量，不占客户端路径）。
+同机 3 节点实测（c=50, P=32）：
+
+| 操作 | 改造前 | 改造后 |
+|---|---|---|
+| MSET（跨 slot） | ~26,500 QPS | **~12,000–13,500 QPS** |
+| MGET（跨 slot） | ~26,800 QPS | **~15,500 QPS** |
+
+p99 仍在 6–8ms，err=0；单 key 命令（SET/GET 等）完全不受影响（~96k QPS）。
+
+结论：这是为「不出现部分提交」付出的合理代价。
+**跨 slot 多键本来就是慢路径**，生产应优先用 `{hashtag}` 把 key 放到同一 slot，
+走单节点快路径（单机 40 万+ QPS）。
+
+### 4.5.6 顺带修复：连接池死连接
+
+故障演练中发现：节点重启后，集群连接池仍缓存着旧 TCP 连接，
+导致对恢复节点持续报 `client closed`，恢复永远无法完成。
+
+修复：
+
+- `client.Client` 增加 `IsClosed()`；
+- `BorrowPeerClient` 借出后发现已关闭 → `pool.Discard` 销毁并重建（最多重试一次）。
+
+---
+
 ## 5. 实测（同机，一主一从）
 
 配置：
@@ -232,20 +322,23 @@ PASS: kill -9 后 AOF 重放恢复 :300 个 key，WAIT 语义正常
 2. **WAIT 不持久化**：它只是连接上的同步等待，不参与 AOF/Raft。
 3. **coordinator 崩溃**：`WAIT` 没返回时客户端无法得知副本是否收到，
    需要业务按幂等重试处理。
-4. **TCC 事务状态仍未持久化**（P0 的下一项），协调者崩溃仍可能部分提交。
-5. **没有 `min-replicas-to-write` 的动态配置命令**，只能改配置文件重启。
-6. **ACK 是单条连接上的控制命令**，不进入 backlog，因此不占复制 offset；
+4. **TCC 决定有 10 分钟恢复上限**：参与者长期不可用时决定会被放弃并告警；
+   极端情况下（看门狗已释放锁、期间又有其它事务写入同一 key）恢复重放可能覆盖新值。
+5. **TCC 恢复依赖 Raft**：单机模式没有跨节点事务，不受影响；
+   集群模式下 Raft 不可用会直接拒绝跨节点事务（安全优先）。
+6. **没有 `min-replicas-to-write` 的动态配置命令**，只能改配置文件重启。
+7. **ACK 是单条连接上的控制命令**，不进入 backlog，因此不占复制 offset；
    这与 Redis 的 `GETACK` 语义一致。
-7. **集群没有跨分片 WAIT**，也没有 `WAIT` 的 slot 路由。
+8. **集群没有跨分片 WAIT**，也没有 `WAIT` 的 slot 路由。
 
 ---
 
 ## 7. 后续（P0 剩余项）
 
-1. TCC 事务状态写入 Raft，协调者重启后能继续提交/回滚；
-2. AOF 默认开启 + 崩溃恢复演练脚本；
-3. 故障演练：杀主、网络分区、磁盘满、AOF 写失败、迁移中断；
-4. 可观测性：Prometheus 指标（复制延迟、`NOREPLICAS` 次数、WAIT 超时次数）。
+1. AOF 默认开启策略 + 崩溃恢复演练纳入 CI（脚本已提供）；
+2. 故障演练：网络分区、磁盘满、AOF 写失败、迁移中断；
+3. 可观测性：Prometheus 指标（复制延迟、`NOREPLICAS`、WAIT 超时、`cluster.tcc.stats`）；
+4. TCC 决定恢复上限、重试次数做成可配置，并补充告警文档。
 
 ---
 
@@ -260,5 +353,11 @@ PASS: kill -9 后 AOF 重放恢复 :300 个 key，WAIT 语义正常
 | `database/commandinfo.go` | `WAIT` 命令注册 |
 | `database/replication_wait_test.go` | WAIT / 健康副本 / 写约束的单元测试 |
 | `cluster/commands/cluster_cmd.go` | 集群模式下的 `WAIT` |
+| `cluster/core/tcc.go` | TCC 决定持久化、幂等 commit/rollback、leader 恢复、批量清理 |
+| `cluster/raft/fsm.go` | `TccDecisions` 状态、事件与快照 |
+| `cluster/commands/tcc_utils.go` | doTcc：先写决定再提交、提交全部参与者 |
+| `cluster/commands/rename.go` | RENAME/RENAMENX 同样走持久化决定 |
+| `cluster/core/tcc_test.go` | commit/rollback 幂等性测试 |
+| `cluster/raft/fsm_tcc_test.go` | TCC 决定的 Apply/查询/快照/删除测试 |
 | `example.conf` | 配置示例 |
 | `scripts/aof-crash-drill.sh` | kill -9 + AOF 重放的可重复演练脚本 |
