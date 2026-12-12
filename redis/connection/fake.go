@@ -27,10 +27,11 @@ func NewFakeConn() *FakeConn {
 
 // Write writes data to buffer
 func (c *FakeConn) Write(b []byte) (int, error) {
+	c.mu.Lock()
 	if c.closed {
+		c.mu.Unlock()
 		return 0, io.EOF
 	}
-	c.mu.Lock()
 	c.buf = append(c.buf, b...)
 	c.mu.Unlock()
 	c.notify()
@@ -64,30 +65,28 @@ func (c *FakeConn) wait(offset int) {
 	logger.Debug(fmt.Sprintf("wait on %p finish", waitOn))
 }
 
-// Read reads data from buffer
+// Read reads data from buffer.
+//
+// 并发说明：Read 与 Write 会被不同 goroutine 同时调用（测试里用 FakeConn 模拟
+// 网络连接），因此「取缓冲区切片 + 拷贝」必须在同一把锁内完成，
+// 否则会与 Write 的 append 构成数据竞争（-race 会报 slicecopy vs append）。
 func (c *FakeConn) Read(p []byte) (int, error) {
-	c.mu.Lock()
-	n := copy(p, c.buf[c.offset:])
-	c.offset += n
-	offset := c.offset
-	c.mu.Unlock()
-	if n == 0 {
+	for {
+		c.mu.Lock()
 		if c.closed {
-			return n, io.EOF
+			c.mu.Unlock()
+			return 0, io.EOF
 		}
-		c.wait(offset)
-		// after notify
-		if c.closed {
-			return n, io.EOF
-		}
-		n = copy(p, c.buf[c.offset:])
+		n := copy(p, c.buf[c.offset:])
 		c.offset += n
-		return n, nil
+		offset := c.offset
+		c.mu.Unlock()
+		if n > 0 {
+			return n, nil
+		}
+		// 缓冲区为空：等到 Write 通知后重新尝试。
+		c.wait(offset)
 	}
-	if c.closed {
-		return n, io.EOF
-	}
-	return n, nil
 }
 
 // Clean resets the buffer
@@ -99,11 +98,17 @@ func (c *FakeConn) Clean() {
 
 // Bytes returns written data
 func (c *FakeConn) Bytes() []byte {
-	return c.buf
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := make([]byte, len(c.buf))
+	copy(out, c.buf)
+	return out
 }
 
 func (c *FakeConn) Close() error {
+	c.mu.Lock()
 	c.closed = true
+	c.mu.Unlock()
 	c.notify()
 	return nil
 }
