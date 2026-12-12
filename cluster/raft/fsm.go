@@ -27,7 +27,11 @@ type FSM struct {
 	MasterSlaves map[string]*MasterSlave   // masterId -> 主从关系
 	SlaveMasters map[string]string         // slaveId -> masterId
 	Failovers    map[string]*FailoverTask  // taskId -> 故障转移任务
-	changed      func(*FSM)                // 状态变化回调（持读锁时调用）
+	// TccDecisions —— 已由 Raft 持久化的 TCC 事务决定（commit 阶段）。
+	// 为什么放进 Raft：一旦决定提交，即使协调者崩溃，其它节点也能据此把事务做完，
+	// 避免「部分节点已提交、部分节点被看门狗回滚」的数据不一致。
+	TccDecisions map[string]*TccDecision // txId -> 决定
+	changed      func(*FSM)              // 状态变化回调（持读锁时调用）
 }
 
 // MasterSlave —— 命名含义：一个主节点及其从节点列表。
@@ -66,6 +70,20 @@ type JoinTask struct {
 	Master string
 }
 
+// TccDecision 是一次跨节点 TCC 事务的最终决定。
+//
+// 只持久化"提交"决定：
+//   - prepare 阶段失败（还没有任何节点写数据）时无需持久化，各节点的看门狗会释放锁；
+//   - 一旦决定提交，就必须保证所有参与者最终提交（至少一次重试），
+//     因此需要 Raft 保存参与者列表与每方的真实命令，供 leader 恢复时重放。
+type TccDecision struct {
+	ID           string              `json:"id"`
+	Commit       bool                `json:"commit"`
+	Participants []string            `json:"participants"`   // 参与者节点（有序，保持加锁顺序）
+	Cmds         map[string][][]byte `json:"cmds,omitempty"` // 节点 -> 该节点的真实命令（重启恢复用）
+	CreatedAt    int64               `json:"created_at"`     // UnixNano，用于恢复时限判断
+}
+
 // implements FSM.Apply after you created a new raft event
 const (
 	EventStartMigrate = iota + 1
@@ -73,6 +91,10 @@ const (
 	EventSeedStart
 	EventFinishFailover
 	EventJoin
+	// EventTccDecision：记录一次 TCC 事务的最终决定（当前只记录 commit）。
+	EventTccDecision
+	// EventTccFinish：事务已完成（所有参与者确认），删除决定，避免无限增长。
+	EventTccFinish
 )
 
 // LogEntry is an entry in raft log, stores a change of cluster
@@ -82,6 +104,8 @@ type LogEntry struct {
 	InitTask      *InitTask
 	FailoverTask  *FailoverTask
 	JoinTask      *JoinTask
+	TccDecision   *TccDecision `json:"TccDecision,omitempty"`
+	TccTxID       string       `json:"TccTxID,omitempty"`
 }
 
 // Apply —— 用途：raft 日志被多数节点提交后回调，按事件类型更新集群元数据。
@@ -125,6 +149,15 @@ func (fsm *FSM) Apply(log *raft.Log) interface{} {
 	} else if entry.Event == EventJoin {
 		task := entry.JoinTask
 		fsm.addNode(task.NodeId, task.Master)
+	} else if entry.Event == EventTccDecision {
+		if entry.TccDecision != nil {
+			if fsm.TccDecisions == nil {
+				fsm.TccDecisions = make(map[string]*TccDecision)
+			}
+			fsm.TccDecisions[entry.TccDecision.ID] = entry.TccDecision
+		}
+	} else if entry.Event == EventTccFinish {
+		delete(fsm.TccDecisions, entry.TccTxID)
 	}
 	if fsm.changed != nil {
 		fsm.changed(fsm)
@@ -137,6 +170,7 @@ type FSMSnapshot struct {
 	Slot2Node    map[uint32]string // slotID -> nodeID
 	Migratings   map[string]*MigratingTask
 	MasterSlaves map[string]*MasterSlave
+	TccDecisions map[string]*TccDecision
 }
 
 func (snapshot *FSMSnapshot) Persist(sink raft.SnapshotSink) error {
@@ -174,10 +208,15 @@ func (fsm *FSM) Snapshot() (raft.FSMSnapshot, error) {
 	for k, v := range fsm.MasterSlaves {
 		masterSlaves[k] = v
 	}
+	tccDecisions := make(map[string]*TccDecision, len(fsm.TccDecisions))
+	for k, v := range fsm.TccDecisions {
+		tccDecisions[k] = v
+	}
 	return &FSMSnapshot{
 		Slot2Node:    slot2Node,
 		Migratings:   migratings,
 		MasterSlaves: masterSlaves,
+		TccDecisions: tccDecisions,
 	}, nil
 }
 
@@ -196,6 +235,10 @@ func (fsm *FSM) Restore(src io.ReadCloser) error {
 	fsm.Slot2Node = snapshot.Slot2Node
 	fsm.Migratings = snapshot.Migratings
 	fsm.MasterSlaves = snapshot.MasterSlaves
+	fsm.TccDecisions = snapshot.TccDecisions
+	if fsm.TccDecisions == nil {
+		fsm.TccDecisions = make(map[string]*TccDecision)
+	}
 	fsm.Node2Slot = make(map[string][]uint32)
 	for slot, node := range snapshot.Slot2Node {
 		fsm.Node2Slot[node] = append(fsm.Node2Slot[node], slot)
