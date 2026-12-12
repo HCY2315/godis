@@ -40,7 +40,11 @@ GODIS_BIN=/path/to/godis go test -v -count=1 ./...
 slot 迁移期间各节点的 Raft apply 存在毫秒级差异，标准客户端可能短暂收到
 来回的 `MOVED`。测试会等待 `CLUSTER NODES` 连续两次一致后再跑基础用例；
 生产客户端建议把 `MaxRedirects` 设为 5~10（go-redis 默认 3），
-并对可重试命令做有限重试。完整的 `ASK/ASKING` 语义仍在规划中。
+并对可重试命令做有限重试。
+
+迁移收尾阶段会启用 ASK/ASKING（见 `cluster/core/asking.go`）：
+`TestClusterAskDuringMigration` 在 3→4 节点扩容期间持续读写，
+日志会输出实际发生的 `ASK/TRYAGAIN` 次数，并断言客户端零错误。
 
 ## 升级提示
 

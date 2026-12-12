@@ -716,6 +716,24 @@
           }
         },
         {
+          "expr": "sum(rate(godis_cluster_ask_total{instance=~\"$instance\"}[1m]))",
+          "legendFormat": "ASK/s",
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          }
+        },
+        {
+          "expr": "sum(rate(godis_cluster_tryagain_total{instance=~\"$instance\"}[1m]))",
+          "legendFormat": "TRYAGAIN/s",
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          }
+        },
+        {
           "expr": "sum(rate(godis_cluster_crossslot_total{instance=~\"$instance\"}[1m]))",
           "legendFormat": "CROSSSLOT/s",
           "refId": "A",

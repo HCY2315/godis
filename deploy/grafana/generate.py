@@ -205,6 +205,8 @@ panels = [
         0, 32, 12, 8,
         [
             target(f"sum(rate(godis_cluster_moved_total{{{INSTANCE}}}[1m]))", "MOVED/s"),
+            target(f"sum(rate(godis_cluster_ask_total{{{INSTANCE}}}[1m]))", "ASK/s"),
+            target(f"sum(rate(godis_cluster_tryagain_total{{{INSTANCE}}}[1m]))", "TRYAGAIN/s"),
             target(f"sum(rate(godis_cluster_crossslot_total{{{INSTANCE}}}[1m]))", "CROSSSLOT/s"),
             target(
                 f"sum(rate(godis_cluster_fencing_rejected_total{{{INSTANCE}}}[1m]))",

@@ -144,7 +144,7 @@
 | 结论 | 代码位置 |
 |---|---|
 | 无 Lua / Stream / ACL / TLS | 全仓搜索无相关实现 |
-| MOVED 已支持，ASK 尚未实现 | `cluster/core/redirect.go`、`cluster/commands/cluster_cmd.go` |
+| MOVED/ASK 已支持（ASKING 一次性标记） | `cluster/core/{redirect,asking}.go`、`cluster/commands/cluster_cmd.go` |
 | 事务回滚 | `database/transaction.go` `undoCmdLines` |
 | slot = 16384（CRC16） | `lib/utils/slot.go`、`cluster/core/utils.go` `SlotCount` |
 | 跳表 maxLevel = 16 | `datastruct/sortedset/skiplist.go` |

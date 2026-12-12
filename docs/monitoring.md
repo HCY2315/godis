@@ -105,6 +105,8 @@ histogram_quantile(0.99,
 | `godis_cluster_tcc_recovery_failures_total` | counter | 恢复过程中 commit RPC 失败次数 |
 | `godis_cluster_migrating_tasks` | gauge | 进行中的 slot 迁移任务数 |
 | `godis_cluster_moved_total` | counter | 返回给客户端的 `MOVED` 次数 |
+| `godis_cluster_ask_total` | counter | 迁移窗口内返回给客户端的 `ASK` 次数 |
+| `godis_cluster_tryagain_total` | counter | 目标节点尚未就绪时返回的 `TRYAGAIN` 次数 |
 | `godis_cluster_crossslot_total` | counter | 返回给客户端的 `CROSSSLOT` 次数 |
 | `godis_cluster_fencing_rejected_total` | counter | 被写屏障拒绝的写命令数 |
 

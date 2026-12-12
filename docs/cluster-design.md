@@ -57,7 +57,7 @@ Godis 集群是一种 **服务端集群（Server-side Cluster）**：
 | Slot 数量 | **16384** | 16384 |
 | Slot 计算 | **CRC16 % 16384**（与 Redis 一致） | CRC16 % 16384 |
 | 元数据同步 | **Raft（强一致）** | Gossip（最终一致） |
-| 路由方式 | **服务端代理转发** | 客户端 MOVED/ASK 重定向 |
+| 路由方式 | 默认**服务端代理转发**；可开启 MOVED/ASK 客户端直连 | 客户端 MOVED/ASK 重定向 |
 | 数据复制 | 主从异步 | 主从异步 |
 | 跨节点事务 | TCC | 不支持（限同 slot） |
 | 故障转移选主 | **按复制 offset 选最优副本** | 按 configEpoch + offset 排名 |
@@ -738,8 +738,33 @@ $ MSET {t}:a v1 {t}:b v2      # hashtag 让 key 同 slot
 - 仍然推荐用 hashtag 把相关 key 放到同一 slot：既避免 CROSSSLOT，也避免跨节点事务。
 - slot 迁移窗口内，各节点元数据 apply 存在毫秒级差异，客户端可能短暂收到
   来回 `MOVED`；建议客户端 `MaxRedirects` 设为 5~10 并做有限重试。
-  `ASK/ASKING` 尚未实现（规划中）。
+- 迁移收尾阶段已实现 **ASK/ASKING**：源节点完成脏数据补传后进入 ASK 状态，
+  客户端带 `ASKING` 到目标节点执行；目标节点在导入完成前返回 `TRYAGAIN`，
+  客户端自动退避重试。
 - 迁移期间 slot 归属仍以 Raft 中的当前 owner 为准，客户端可能收到一次 MOVED 后重试成功。
+
+### 15.5 迁移与 ASK/ASKING
+
+迁移分两阶段：
+
+```
+1) 源节点导出全量快照 -> 目标节点导入
+2) 源节点加迁移屏障：阻塞在途命令 -> 补传脏数据 -> 标记 slot 为 ASKING
+   -> 返回 -ASK 给直连客户端 -> 目标节点带 ASKING 执行
+   -> Raft 切换路由 -> 源节点清理旧数据
+```
+
+关键点：
+
+- 屏障使用 per-slot `routeMu`：命令执行持读锁，切换时持写锁，
+  保证「补传完成后不会再有写落到源节点」；
+- 目标节点只有收到完整数据（`importReady`）后才接受 ASKING 命令，
+  否则返回 `TRYAGAIN`（go-redis 会自动退避重试）；
+- 源节点在路由切换失败时**不删除数据**，避免丢数据；
+- 只在 `cluster-redirect yes` 下启用；代理模式客户端不支持 ASK，保持原有行为。
+
+e2e 用例 `TestClusterAskDuringMigration` 会在 3→4 节点扩容期间持续读写，
+并断言迁移过程中确实产生了 ASK 且客户端零错误。
 
 ---
 

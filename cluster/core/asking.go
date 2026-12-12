@@ -109,6 +109,13 @@ func (cluster *Cluster) handleAskingRedirect(c redis.Connection, cmdLine CmdLine
 	if !cluster.redirect || c == nil || len(cmdLine) == 0 {
 		return nil
 	}
+	// 快速路径：没有任何迁移时直接返回，避免每条命令都提取 key/查表。
+	cluster.slotsManager.mu.RLock()
+	migrating := cluster.slotsManager.exportingTask != nil || cluster.slotsManager.importingTask != nil
+	cluster.slotsManager.mu.RUnlock()
+	if !migrating {
+		return nil
+	}
 	name := strings.ToLower(string(cmdLine[0]))
 	if askingSkipCommands[name] {
 		return nil
