@@ -18,6 +18,7 @@ func (cluster *Cluster) clusterCron() {
 	for {
 		select {
 		case <-ticker.C:
+			cluster.updateClusterMetrics()
 			if cluster.raftNode.State() == raft.Leader {
 				// leader 自己就是元数据权威，写屏障永远放行
 				atomic.StoreInt64(&cluster.lastLeaderContact, time.Now().UnixNano())

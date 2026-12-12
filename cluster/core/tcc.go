@@ -18,6 +18,7 @@ import (
 	"github.com/hdt3213/godis/database"
 	"github.com/hdt3213/godis/interface/redis"
 	"github.com/hdt3213/godis/lib/logger"
+	"github.com/hdt3213/godis/lib/metrics"
 	"github.com/hdt3213/godis/lib/timewheel"
 	"github.com/hdt3213/godis/lib/utils"
 	"github.com/hdt3213/godis/redis/connection"
@@ -328,6 +329,7 @@ func (cluster *Cluster) ProposeTccDecision(decision *TccDecision) error {
 	if decision.CreatedAt == 0 {
 		decision.CreatedAt = time.Now().UnixNano()
 	}
+	metrics.ClusterTccDecisionsTotal.Inc()
 	if cluster.isRaftLeader() {
 		_, err := cluster.raftNode.Propose(&raft.LogEntry{
 			Event:       raft.EventTccDecision,
@@ -593,6 +595,7 @@ func (cluster *Cluster) doTccRecovery() {
 		}
 		processed++
 		if cluster.tryCompleteTcc(decision) {
+			metrics.ClusterTccRecoveredTotal.Inc()
 			completed = append(completed, decision.ID)
 			if len(completed) >= 256 {
 				if err := cluster.finishTccDecisions(completed); err != nil {
@@ -624,6 +627,7 @@ func (cluster *Cluster) tryCompleteTcc(decision *TccDecision) bool {
 		}
 		if protocol.IsErrorReply(reply) {
 			allDone = false
+			metrics.ClusterTccRecoveryFailuresTotal.Inc()
 			logger.Infof("tcc recover commit %s to %s failed: %v", decision.ID, node, reply)
 		}
 	}

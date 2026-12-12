@@ -58,9 +58,6 @@ var (
 
 // 通用运行时/配置。
 var (
-	ConnectedClients = Default.Gauge(
-		"godis_connected_clients",
-		"Number of connected clients.")
 	MaxClients = Default.Gauge(
 		"godis_max_clients",
 		"Configured maxclients (0 means unlimited).")

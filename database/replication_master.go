@@ -15,6 +15,7 @@ import (
 
 	"github.com/hdt3213/godis/interface/redis"
 	"github.com/hdt3213/godis/lib/logger"
+	"github.com/hdt3213/godis/lib/metrics"
 	"github.com/hdt3213/godis/lib/sync/atomic"
 	"github.com/hdt3213/godis/lib/utils"
 	"github.com/hdt3213/godis/redis/protocol"
@@ -602,16 +603,23 @@ func (server *Server) execWait(args [][]byte) redis.Reply {
 	if err != nil || timeoutMs < 0 {
 		return protocol.MakeErrReply("ERR timeout is not an integer or out of range")
 	}
+	metrics.WaitTotal.Inc()
 	if stdatomic.LoadInt32(&server.role) != masterRole {
 		return protocol.MakeIntReply(0)
 	}
 	if server.masterStatus == nil {
 		return protocol.MakeIntReply(0)
 	}
+	var acked int
 	if numReplicas == 0 {
-		return protocol.MakeIntReply(int64(server.countAckedSlaves(server.currentReplOffset())))
+		acked = server.countAckedSlaves(server.currentReplOffset())
+	} else {
+		acked = server.Wait(numReplicas, timeoutMs)
 	}
-	return protocol.MakeIntReply(int64(server.Wait(numReplicas, timeoutMs)))
+	if numReplicas > 0 && acked < numReplicas && timeoutMs > 0 {
+		metrics.WaitTimeoutTotal.Inc()
+	}
+	return protocol.MakeIntReply(int64(acked))
 }
 
 // Wait 实现 Redis 的 WAIT 命令语义：

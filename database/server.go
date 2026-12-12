@@ -14,6 +14,7 @@ import (
 	"github.com/hdt3213/godis/interface/database"
 	"github.com/hdt3213/godis/interface/redis"
 	"github.com/hdt3213/godis/lib/logger"
+	"github.com/hdt3213/godis/lib/metrics"
 	"github.com/hdt3213/godis/lib/utils"
 	"github.com/hdt3213/godis/pubsub"
 	"github.com/hdt3213/godis/redis/protocol"
@@ -153,6 +154,23 @@ func NewStandaloneServer() *Server {
 // 阶段定位：解析之后的“执行阶段”总入口。
 // 注意：GodisExecCommandStartUnixTime 每次命令都取时间戳用于慢日志，是固定开销之一。
 func (server *Server) Exec(c redis.Connection, cmdLine [][]byte) (result redis.Reply) {
+	// 指标埋点：defer 必须在 recover 之前注册（Go defer 是 LIFO），
+	// 这样 panic 被 recover 成错误回复后，指标仍能看到最终结果。
+	var cmdName string
+	var metricsLabel string
+	metricsStart := time.Now()
+	defer func() {
+		// 未知命令统一记为 other，防止客户端用随机命令名制造高基数指标。
+		label := metricsLabel
+		if label == "" {
+			label = "other"
+		}
+		metrics.CommandsTotal.With(label).Inc()
+		if result != nil && protocol.IsErrorReply(result) {
+			metrics.CommandErrorsTotal.With(label).Inc()
+		}
+		metrics.CommandDurationSeconds.With(label).Observe(time.Since(metricsStart).Seconds())
+	}()
 	// 兜底 recover：任何命令 panic 都转成 UnknownErrReply，避免拖垮整个服务
 	defer func() {
 		if err := recover(); err != nil {
@@ -163,7 +181,11 @@ func (server *Server) Exec(c redis.Connection, cmdLine [][]byte) (result redis.R
 	// 记录命令开始时间（用于慢日志）
 	GodisExecCommandStartUnixTime := time.Now()
 
-	cmdName := strings.ToLower(string(cmdLine[0]))
+	cmdName = strings.ToLower(string(cmdLine[0]))
+	metricsLabel = cmdName
+	if _, ok := cmdTable[cmdName]; !ok {
+		metricsLabel = "other"
+	}
 	// —— 特殊命令优先处理：这些命令不走普通 DB 执行路径 ——
 	// ping
 	if cmdName == "ping" {
@@ -179,6 +201,7 @@ func (server *Server) Exec(c redis.Connection, cmdLine [][]byte) (result redis.R
 	// 内存保护（noeviction）：超过 maxmemory 时拒绝写命令，但放行读命令。
 	// 这样既能防止把进程撑到 OOM，又不会让监控/查询完全不可用。
 	if atomic.LoadInt32(&server.memoryOverLimit) == 1 && IsWriteCommand(cmdName) {
+		metrics.WriteRejectedTotal.With("oom").Inc()
 		return protocol.MakeErrReply("OOM command not allowed when used memory > 'maxmemory'")
 	}
 	// info
@@ -211,6 +234,7 @@ func (server *Server) Exec(c redis.Connection, cmdLine [][]byte) (result redis.R
 	if role == slaveRole && !c.IsMaster() {
 		// only allow read only command, forbid all special commands except `auth` and `slaveof`
 		if !isReadOnlyCommand(cmdName) {
+			metrics.WriteRejectedTotal.With("readonly_slave").Inc()
 			return protocol.MakeErrReply("READONLY You can't write against a read only slave.")
 		}
 	}
@@ -224,6 +248,7 @@ func (server *Server) Exec(c redis.Connection, cmdLine [][]byte) (result redis.R
 	if role == masterRole && server.minReplicasToWrite > 0 &&
 		IsDataWriteCommand(cmdName) &&
 		!server.HasEnoughReplicas(server.minReplicasToWrite, server.minReplicasMaxLag) {
+		metrics.WriteRejectedTotal.With("no_replicas").Inc()
 		return protocol.MakeErrReply("NOREPLICAS Not enough good replicas to write.")
 	}
 
@@ -421,6 +446,7 @@ func (server *Server) ExecMulti(conn redis.Connection, watching map[string]uint3
 				continue
 			}
 			if !server.HasEnoughReplicas(server.minReplicasToWrite, server.minReplicasMaxLag) {
+				metrics.WriteRejectedTotal.With("no_replicas").Inc()
 				return protocol.MakeErrReply("NOREPLICAS Not enough good replicas to write.")
 			}
 			break
@@ -540,13 +566,17 @@ func (server *Server) startReplCron() {
 	go func(mdb *Server) {
 		slowTicker := time.NewTicker(10 * time.Second)
 		ackTicker := time.NewTicker(time.Second)
+		metricsTicker := time.NewTicker(5 * time.Second)
 		defer slowTicker.Stop()
 		defer ackTicker.Stop()
+		defer metricsTicker.Stop()
 		for {
 			select {
 			case <-slowTicker.C:
 				mdb.slaveCron()
 				mdb.masterCron()
+			case <-metricsTicker.C:
+				mdb.updateMetrics()
 			case <-ackTicker.C:
 				if mdb.slaveStatus == nil {
 					continue

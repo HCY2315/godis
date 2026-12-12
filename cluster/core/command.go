@@ -16,6 +16,7 @@ import (
 	"github.com/hdt3213/godis/database"
 	"github.com/hdt3213/godis/interface/redis"
 	"github.com/hdt3213/godis/lib/logger"
+	"github.com/hdt3213/godis/lib/metrics"
 	"github.com/hdt3213/godis/redis/protocol"
 )
 
@@ -37,6 +38,21 @@ func RegisterCmd(name string, cmd CmdFunc) {
 // Exec —— 用途：集群版命令执行入口，实现 interface/database.DB。
 // 先处理 auth/ping/info 等本地命令，其余按命令名取出 CmdFunc 执行（内部再做 slot 路由）。
 func (cluster *Cluster) Exec(c redis.Connection, cmdLine [][]byte) (result redis.Reply) {
+	// 指标埋点：先注册（后执行），保证 recover 之后仍能统计到最终结果。
+	// 未知命令记到 other，防止高基数。
+	var metricsLabel string
+	metricsStart := time.Now()
+	defer func() {
+		label := metricsLabel
+		if label == "" {
+			label = "other"
+		}
+		metrics.CommandsTotal.With(label).Inc()
+		if result != nil && protocol.IsErrorReply(result) {
+			metrics.CommandErrorsTotal.With(label).Inc()
+		}
+		metrics.CommandDurationSeconds.With(label).Observe(time.Since(metricsStart).Seconds())
+	}()
 	defer func() {
 		if err := recover(); err != nil {
 			logger.Warn(fmt.Sprintf("error occurs: %v\n%s", err, string(debug.Stack())))
@@ -47,6 +63,15 @@ func (cluster *Cluster) Exec(c redis.Connection, cmdLine [][]byte) (result redis
 	GodisExecCommandStartUnixTime := time.Now()
 
 	cmdName := strings.ToLower(string(cmdLine[0]))
+	metricsLabel = cmdName
+	if _, ok := commands[cmdName]; !ok {
+		switch cmdName {
+		case "ping", "auth", "info", "dbsize", "slowlog":
+			// 这些是本地处理的命令，保留可读的标签
+		default:
+			metricsLabel = "other"
+		}
+	}
 	if cmdName == "auth" {
 		return database.Auth(c, cmdLine[1:])
 	}

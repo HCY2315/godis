@@ -5,6 +5,7 @@ import (
 	"sort"
 
 	"github.com/hdt3213/godis/cluster/raft"
+	"github.com/hdt3213/godis/lib/metrics"
 	"github.com/hdt3213/godis/redis/protocol"
 )
 
@@ -14,12 +15,14 @@ import (
 //
 // 客户端收到后应直连目标节点重试。
 func (cluster *Cluster) MovedReply(slotID uint32) *protocol.StandardErrReply {
+	metrics.ClusterMovedTotal.Inc()
 	return protocol.MakeErrReply(fmt.Sprintf("MOVED %d %s", slotID, cluster.PickNode(slotID)))
 }
 
 // CrossSlotReply 当一条多键命令的 key 分布在多个 slot 时返回。
 // Redis 的语义是要求调用方用 hashtag（如 {user1}:a）把 key 放到同一 slot。
 func (cluster *Cluster) CrossSlotReply() *protocol.StandardErrReply {
+	metrics.ClusterCrossSlotTotal.Inc()
 	return protocol.MakeErrReply("CROSSSLOT Keys in request don't hash to the same slot")
 }
 

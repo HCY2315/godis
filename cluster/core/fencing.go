@@ -7,6 +7,7 @@ import (
 	"github.com/hdt3213/godis/cluster/raft"
 	"github.com/hdt3213/godis/database"
 	"github.com/hdt3213/godis/interface/redis"
+	"github.com/hdt3213/godis/lib/metrics"
 	"github.com/hdt3213/godis/redis/protocol"
 )
 
@@ -46,6 +47,7 @@ func (cluster *Cluster) checkFencing(cmdName string) redis.Reply {
 		return nil
 	}
 	if time.Since(time.Unix(0, last)) > cluster.fencingTimeout {
+		metrics.ClusterFencingRejectedTotal.Inc()
 		return protocol.MakeErrReply(
 			"CLUSTERDOWN The cluster is down: this node lost contact with the cluster leader, writes are rejected")
 	}
