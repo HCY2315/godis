@@ -114,7 +114,10 @@ func (factory *defaultClientFactory) BorrowPeerClient(peerAddr string) (peerClie
 	// 连接池里可能残留「节点宕机时未及时清理」的死连接：
 	// 借出后若发现客户端已关闭，必须销毁并重新创建，否则会一直拿到死连接，
 	// 表现为故障节点恢复后仍持续报 "client closed"。
-	for attempt := 0; attempt < 2; attempt++ {
+	//
+	// 上限设为 MaxIdle 级别：节点宕机后池里可能同时有几十条死连接，
+	// 只重试 1~2 次会被它们耗尽次数，导致恢复永远失败。
+	for attempt := 0; attempt < 128; attempt++ {
 		raw, err := connectionPool.Get()
 		if err != nil {
 			return nil, err
