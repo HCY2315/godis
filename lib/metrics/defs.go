@@ -98,6 +98,12 @@ var (
 	ClusterMovedTotal = Default.Counter(
 		"godis_cluster_moved_total",
 		"Total number of MOVED redirects returned to clients.")
+	ClusterAskTotal = Default.Counter(
+		"godis_cluster_ask_total",
+		"Total number of ASK redirects returned to clients.")
+	ClusterTryAgainTotal = Default.Counter(
+		"godis_cluster_tryagain_total",
+		"Total number of TRYAGAIN replies returned to clients.")
 	ClusterCrossSlotTotal = Default.Counter(
 		"godis_cluster_crossslot_total",
 		"Total number of CROSSSLOT errors returned to clients.")

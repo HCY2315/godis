@@ -96,11 +96,35 @@ func (cluster *Cluster) Exec(c redis.Connection, cmdLine [][]byte) (result redis
 	if !isAuthenticated(c) {
 		return protocol.MakeErrReply("NOAUTH Authentication required")
 	}
+
+	// ASKING：标记「下一条命令允许在尚未拥有该 slot 的节点执行」。
+	if cmdName == "asking" {
+		if len(cmdLine) != 1 {
+			return protocol.MakeArgNumErrReply("asking")
+		}
+		if c != nil {
+			c.SetAsking()
+		}
+		return protocol.MakeOkReply()
+	}
+	// 除 ASKING 本身外，每条命令执行完都要清除标记（只对下一条命令生效）。
+	if c != nil {
+		defer c.ClearAsking()
+	}
+
 	// 写屏障：若本节点可能已被隔离（长时间联系不上 raft leader），拒绝写命令，
 	// 防止旧主继续接受写入造成脑裂/数据分叉。
 	if errReply := cluster.checkFencing(cmdName); errReply != nil {
 		return errReply
 	}
+
+	// ASK/ASKING 路由：
+	//   - 源节点在迁移收尾阶段返回 -ASK；
+	//   - 目标节点在带 ASKING 标记时允许本地执行。
+	if reply := cluster.handleAskingRedirect(c, cmdLine); reply != nil {
+		return reply
+	}
+
 	cmdFunc, ok := commands[cmdName]
 	if !ok {
 		return protocol.MakeErrReply("ERR unknown command '" + cmdName + "', or not supported in cluster mode")
@@ -130,6 +154,12 @@ func DefaultFunc(cluster *Cluster, c redis.Connection, args [][]byte) redis.Repl
 	slotId := cluster.GetSlot(key)
 	peer := cluster.PickNode(slotId)
 	if peer == cluster.SelfID() {
+		// 兜底：迁移收尾阶段（ASK 窗口）仍路由到本节点时，提示客户端改连目标。
+		if cluster.redirect {
+			if target, ok := cluster.slotsManager.askingTarget(slotId); ok {
+				return cluster.AskReply(slotId, target)
+			}
+		}
 		return cluster.db.Exec(c, args)
 	}
 	if cluster.redirect {
