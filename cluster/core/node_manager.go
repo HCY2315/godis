@@ -129,6 +129,18 @@ func newRebalanceManager() *rebalanceManager {
 func (cluster *Cluster) doRebalance() {
 	cluster.rebalanceManger.mu.Lock()
 	defer cluster.rebalanceManger.mu.Unlock()
+
+	// 已有迁移在进行中：本轮直接跳过。
+	// 否则会同时向同一个目标节点发起多个迁移任务，目标节点只能处理一个，
+	// 其余会以 "another migrating task in progress" 失败（并留下脏任务）。
+	inProgress := 0
+	cluster.raftNode.FSM.WithReadLock(func(fsm *raft.FSM) {
+		inProgress = len(fsm.Migratings)
+	})
+	if inProgress > 0 {
+		return
+	}
+
 	pendingTasks, err := cluster.makeRebalancePlan()
 	if err != nil {
 		logger.Errorf("makeRebalancePlan err: %v", err)
@@ -139,15 +151,14 @@ func (cluster *Cluster) doRebalance() {
 	}
 	logger.Infof("rebalance plan generated, contains %d tasks", len(pendingTasks))
 
-	for _, task := range pendingTasks {
-		err := cluster.triggerMigrationTask(task)
-		if err != nil {
-			logger.Errorf("triggerMigrationTask err: %v", err)
-		} else {
-			logger.Infof("triggerMigrationTask %s success", task.ID)
-		}
+	// 每轮只触发一个任务，等它完成（下一轮 cron 会看到 Migratings 为空再继续），
+	// 从而把迁移串行化，避免并发导入被拒绝。
+	task := pendingTasks[0]
+	if err := cluster.triggerMigrationTask(task); err != nil {
+		logger.Errorf("triggerMigrationTask %s err: %v", task.ID, err)
+	} else {
+		logger.Infof("triggerMigrationTask %s success", task.ID)
 	}
-
 }
 
 // triggerRebalanceTask start a rebalance task
