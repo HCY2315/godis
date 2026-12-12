@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"fmt"
 	"net"
 	"sort"
 	"strconv"
@@ -43,10 +44,26 @@ func execCluster(cluster *core.Cluster, c redis.Connection, cmdLine CmdLine) red
 	case "shards":
 		return clusterShardsReply(cluster)
 	case "info":
-		return protocol.MakeBulkReply([]byte(
-			"# Cluster\r\ncluster_enabled:1\r\ncluster_state:ok\r\n"))
+		return clusterInfoReply(cluster)
 	case "nodes":
 		return clusterNodesReply(cluster)
+	case "migrations":
+		return clusterMigrationsReply(cluster)
+	case "rebalance":
+		if len(cmdLine) != 2 {
+			return protocol.MakeArgNumErrReply("cluster rebalance")
+		}
+		return errToReply(cluster.ForceRebalance())
+	case "decommission":
+		if len(cmdLine) != 3 {
+			return protocol.MakeArgNumErrReply("cluster decommission <node-id>")
+		}
+		return errToReply(cluster.DecommissionNode(string(cmdLine[2])))
+	case "forget":
+		if len(cmdLine) != 3 {
+			return protocol.MakeArgNumErrReply("cluster forget <node-id>")
+		}
+		return errToReply(cluster.ForgetNode(string(cmdLine[2])))
 	}
 	return protocol.MakeErrReply("ERR unknown subcommand '" + sub + "' for CLUSTER")
 }
@@ -224,4 +241,57 @@ func mergeRanges(slots []uint32) [][2]uint32 {
 	}
 	out = append(out, [2]uint32{start, prev})
 	return out
+}
+
+// errToReply 把运维方法返回的 error 转成 RESP 回复。
+func errToReply(err error) redis.Reply {
+	if err != nil {
+		return protocol.MakeErrReply(err.Error())
+	}
+	return protocol.MakeOkReply()
+}
+
+// clusterInfoReply 输出集群健康与进度信息，供监控/运维使用。
+func clusterInfoReply(cluster *core.Cluster) redis.Reply {
+	st := cluster.Stats()
+	state := "ok"
+	if st.SlotsAssigned != core.SlotCount {
+		state = "fail"
+	}
+	text := fmt.Sprintf("# Cluster\r\n"+
+		"cluster_enabled:1\r\n"+
+		"cluster_state:%s\r\n"+
+		"cluster_slots_assigned:%d\r\n"+
+		"cluster_known_nodes:%d\r\n"+
+		"cluster_size:%d\r\n"+
+		"cluster_migrating_tasks:%d\r\n"+
+		"cluster_tcc_pending:%d\r\n",
+		state, st.SlotsAssigned, st.KnownNodes, st.Masters, st.Migrating, st.TccPending)
+	return protocol.MakeBulkReply([]byte(text))
+}
+
+// clusterMigrationsReply 输出当前迁移任务与进度。
+func clusterMigrationsReply(cluster *core.Cluster) redis.Reply {
+	tasks := cluster.ListMigratingTasks()
+	if len(tasks) == 0 {
+		return protocol.MakeBulkReply([]byte("no migrating tasks\r\n"))
+	}
+	var sb strings.Builder
+	for _, t := range tasks {
+		if len(t.Slots) == 0 {
+			continue
+		}
+		minSlot, maxSlot := t.Slots[0], t.Slots[0]
+		for _, s := range t.Slots[1:] {
+			if s < minSlot {
+				minSlot = s
+			}
+			if s > maxSlot {
+				maxSlot = s
+			}
+		}
+		fmt.Fprintf(&sb, "%s %s -> %s slots=%d range=%d-%d\r\n",
+			t.ID, t.SrcNode, t.TargetNode, len(t.Slots), minSlot, maxSlot)
+	}
+	return protocol.MakeBulkReply([]byte(sb.String()))
 }

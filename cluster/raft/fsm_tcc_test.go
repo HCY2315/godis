@@ -83,3 +83,39 @@ func (s *memSnapshotSink) Write(p []byte) (int, error) { return s.buf.Write(p) }
 func (s *memSnapshotSink) Close() error                { return nil }
 func (s *memSnapshotSink) ID() string                  { return "test" }
 func (s *memSnapshotSink) Cancel() error               { return nil }
+
+// TestFSMLeaveEvent 验证节点被移出集群时，slot/主从元数据被清理。
+func TestFSMLeaveEvent(t *testing.T) {
+	fsm := newTccTestFSM()
+	fsm.Node2Slot["node1"] = []uint32{0, 1}
+	fsm.Node2Slot["node2"] = []uint32{2}
+	fsm.Slot2Node[0], fsm.Slot2Node[1], fsm.Slot2Node[2] = "node1", "node1", "node2"
+	fsm.MasterSlaves["node1"] = &MasterSlave{MasterId: "node1", Slaves: []string{"node3"}}
+	fsm.MasterSlaves["node2"] = &MasterSlave{MasterId: "node2"}
+	fsm.SlaveMasters["node3"] = "node1"
+
+	// 正常下线一个空节点 node2。
+	entry := &LogEntry{Event: EventLeave, LeaveTask: &LeaveTask{NodeId: "node2"}}
+	data, _ := json.Marshal(entry)
+	fsm.Apply(&raft.Log{Data: data})
+	if _, ok := fsm.MasterSlaves["node2"]; ok {
+		t.Fatal("node2 master metadata should be removed")
+	}
+	if len(fsm.Slot2Node) != 2 {
+		t.Fatalf("unexpected Slot2Node: %v", fsm.Slot2Node)
+	}
+
+	// 下线带副本的 node1：其副本映射也应清理。
+	entry = &LogEntry{Event: EventLeave, LeaveTask: &LeaveTask{NodeId: "node1"}}
+	data, _ = json.Marshal(entry)
+	fsm.Apply(&raft.Log{Data: data})
+	if _, ok := fsm.MasterSlaves["node1"]; ok {
+		t.Fatal("node1 master metadata should be removed")
+	}
+	if _, ok := fsm.SlaveMasters["node3"]; ok {
+		t.Fatal("node3 slave metadata should be removed with its master")
+	}
+	if len(fsm.Slot2Node) != 0 {
+		t.Fatalf("all slots should be removed, got %v", fsm.Slot2Node)
+	}
+}

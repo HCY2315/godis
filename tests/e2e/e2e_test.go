@@ -313,6 +313,36 @@ func waitAllNodesHaveSlots(t *testing.T, seed string, wantNodes int) {
 	t.Fatalf("cluster did not converge to %d nodes with slots", wantNodes)
 }
 
+// clusterInfoField 读取 CLUSTER INFO 中某个字段。
+func clusterInfoField(t *testing.T, addr, field string) string {
+	t.Helper()
+	cli := redis.NewClient(&redis.Options{Addr: addr, DialTimeout: time.Second})
+	defer cli.Close()
+	text, err := cli.Do(context.Background(), "CLUSTER", "INFO").Text()
+	if err != nil {
+		return ""
+	}
+	prefix := field + ":"
+	for _, line := range strings.Split(text, "\r\n") {
+		if strings.HasPrefix(line, prefix) {
+			return strings.TrimPrefix(line, prefix)
+		}
+	}
+	return ""
+}
+
+func waitClusterKnownNodes(t *testing.T, addr string, want int, timeout time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if clusterInfoField(t, addr, "cluster_known_nodes") == strconv.Itoa(want) {
+			return
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	t.Fatalf("cluster known nodes did not become %d", want)
+}
+
 func clusterNodesText(t *testing.T, addr string) string {
 	t.Helper()
 	cli := redis.NewClient(&redis.Options{Addr: addr, DialTimeout: time.Second})
@@ -688,4 +718,69 @@ func TestClusterAskDuringMigration(t *testing.T) {
 		tryAgains += scrapeCounter(t, n.metricsAddr, "godis_cluster_tryagain_total")
 	}
 	t.Logf("migration exercised ASK=%d TRYAGAIN=%d", asks, tryAgains)
+}
+
+// TestClusterOps 验证 CLUSTER INFO / MIGRATIONS / REBALANCE / DECOMMISSION。
+func TestClusterOps(t *testing.T) {
+	nodes := startCluster(t, 4)
+	seed := nodes[0].addr
+	ctx := context.Background()
+
+	admin := redis.NewClient(&redis.Options{Addr: seed, DialTimeout: 3 * time.Second})
+	defer admin.Close()
+
+	if got := clusterInfoField(t, seed, "cluster_slots_assigned"); got != "16384" {
+		t.Fatalf("cluster_slots_assigned = %q", got)
+	}
+	if got := clusterInfoField(t, seed, "cluster_known_nodes"); got != "4" {
+		t.Fatalf("cluster_known_nodes = %q", got)
+	}
+	if got := clusterInfoField(t, seed, "cluster_state"); got != "ok" {
+		t.Fatalf("cluster_state = %q", got)
+	}
+	if mig, err := admin.Do(ctx, "CLUSTER", "MIGRATIONS").Text(); err != nil || !strings.Contains(mig, "no migrating tasks") {
+		t.Fatalf("migrations: %q %v", mig, err)
+	}
+	if err := admin.Do(ctx, "CLUSTER", "REBALANCE").Err(); err != nil {
+		t.Fatalf("rebalance: %v", err)
+	}
+
+	// 写入数据，随后下线第 4 个节点，验证数据不丢。
+	cli := redis.NewClusterClient(&redis.ClusterOptions{
+		Addrs:        []string{seed},
+		DialTimeout:  3 * time.Second,
+		ReadTimeout:  3 * time.Second,
+		WriteTimeout: 3 * time.Second,
+		MaxRetries:   5,
+		MaxRedirects: 20,
+	})
+	defer cli.Close()
+	for i := 0; i < 200; i++ {
+		if err := cli.Set(ctx, fmt.Sprintf("e2e:ops:%d", i), i, 0).Err(); err != nil {
+			t.Fatalf("set before decommission: %v", err)
+		}
+	}
+
+	victim := nodes[3].addr
+	if err := admin.Do(ctx, "CLUSTER", "DECOMMISSION", victim).Err(); err != nil {
+		t.Fatalf("decommission: %v", err)
+	}
+	waitClusterKnownNodes(t, seed, 3, 60*time.Second)
+
+	if strings.Contains(clusterNodesText(t, seed), victim) {
+		t.Fatalf("decommissioned node %s still appears in CLUSTER NODES", victim)
+	}
+	if got := clusterInfoField(t, seed, "cluster_slots_assigned"); got != "16384" {
+		t.Fatalf("after decommission slots = %q", got)
+	}
+	for i := 0; i < 200; i++ {
+		key := fmt.Sprintf("e2e:ops:%d", i)
+		v, err := cli.Get(ctx, key).Result()
+		if err != nil || v != strconv.Itoa(i) {
+			t.Fatalf("get %s after decommission: %q %v", key, v, err)
+		}
+	}
+	if err := admin.Do(ctx, "CLUSTER", "FORGET", "127.0.0.1:1").Err(); err == nil {
+		t.Fatal("forget unknown node should fail")
+	}
 }
