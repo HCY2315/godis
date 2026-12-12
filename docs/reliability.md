@@ -200,6 +200,22 @@ min-replicas-max-lag 2      # 为了快速验证「超时后拒绝写」故意�
 | 杀掉副本，等待 > max-lag | `SET k2 v2` → `NOREPLICAS`；`WAIT` → `:0` |
 | 重启副本并重新 `SLAVEOF` | `SET k3 v3` → `+OK`；`WAIT` → `:1`；副本读到 `v3` |
 
+此外提供了一个可重复执行的崩溃演练脚本：
+
+```bash
+# 写入 → 等 everysec 落盘 → kill -9 → 重启 → 校验 DBSIZE 与 WAIT
+BIN=./godis PORT=7399 ROUNDS=1000 ./scripts/aof-crash-drill.sh
+```
+
+实测输出（300 条写入）：
+
+```
+DBSIZE(before) = :300
+DBSIZE(after)  = :300
+WAIT 1 200 -> :0
+PASS: kill -9 后 AOF 重放恢复 :300 个 key，WAIT 语义正常
+```
+
 结论：
 
 - 写约束、WAIT、ACK 上报、故障后恢复都按预期工作；
@@ -245,3 +261,4 @@ min-replicas-max-lag 2      # 为了快速验证「超时后拒绝写」故意�
 | `database/replication_wait_test.go` | WAIT / 健康副本 / 写约束的单元测试 |
 | `cluster/commands/cluster_cmd.go` | 集群模式下的 `WAIT` |
 | `example.conf` | 配置示例 |
+| `scripts/aof-crash-drill.sh` | kill -9 + AOF 重放的可重复演练脚本 |
