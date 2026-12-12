@@ -108,7 +108,7 @@ func NewCluster(cfg *Config) (*Cluster, error) {
 		transactions:    newTransactionManager(),
 		replicaManager:  newReplicaManager(),
 		closeChan:       make(chan struct{}),
-		tccFinishCh:     make(chan string, 4096),
+		tccFinishCh:     make(chan string, 16384),
 	}
 	cluster.pickNodeImpl = func(slotID uint32) string {
 		return defaultPickNodeImpl(cluster, slotID)

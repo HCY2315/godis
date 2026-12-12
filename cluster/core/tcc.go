@@ -49,7 +49,9 @@ const (
 //   - 超过 10 分钟仍无法完成（例如参与者永久下线），放弃并告警，
 //     避免决定无限增长拖垮状态机。
 const (
-	tccRecoveryDelay  = 2 * time.Second
+	// 5s：先给后台批量 finish 队列足够时间清理正常事务，
+	// 只有真正“协调者崩溃/提交失败”的决定才需要恢复协程介入。
+	tccRecoveryDelay  = 5 * time.Second
 	tccDecisionMaxAge = 10 * time.Minute
 )
 
@@ -381,9 +383,12 @@ func (cluster *Cluster) finishTccDecisions(txIds []string) error {
 
 // tccFinishLoop 后台消费 QueueTccFinish：攒够 256 条或每 200ms 批量提交一次。
 func (cluster *Cluster) tccFinishLoop() {
-	ticker := time.NewTicker(200 * time.Millisecond)
+	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
-	buf := make([]string, 0, 256)
+	// 每批最多 1024 条、每 100ms 提交一次：约 1 万条/秒的清理能力，
+	// 足以跟上跨节点事务的产生速度，同时避免单条决定一次共识。
+	const maxBatch = 1024
+	buf := make([]string, 0, maxBatch)
 	flush := func() {
 		if len(buf) == 0 {
 			return
@@ -398,7 +403,7 @@ func (cluster *Cluster) tccFinishLoop() {
 		select {
 		case txId := <-cluster.tccFinishCh:
 			buf = append(buf, txId)
-			if len(buf) >= 256 {
+			if len(buf) >= maxBatch {
 				flush()
 			}
 		case <-ticker.C:
