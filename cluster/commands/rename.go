@@ -90,11 +90,15 @@ func execRename(cluster *core.Cluster, c redis.Connection, cmdLine CmdLine) redi
 	nodes := []string{srcNode, targetNode}
 	sort.Strings(nodes)
 	commitCmd := utils.ToCmdLine("commit", txID)
+	var firstErr error
 	for _, node := range nodes {
 		reply := cluster.Relay(node, c, commitCmd)
-		if err := protocol.Try2ErrorReply(reply); err != nil {
-			return protocol.MakeErrReply("commit pending, will be retried: " + err.Error())
+		if err := protocol.Try2ErrorReply(reply); err != nil && firstErr == nil {
+			firstErr = err
 		}
+	}
+	if firstErr != nil {
+		return protocol.MakeErrReply("commit pending, will be retried: " + firstErr.Error())
 	}
 	cluster.QueueTccFinish(txID)
 	return protocol.MakeOkReply()
@@ -162,11 +166,15 @@ func execRenameNx(cluster *core.Cluster, c redis.Connection, cmdLine CmdLine) re
 	nodes := []string{srcNode, targetNode}
 	sort.Strings(nodes)
 	commitCmd := utils.ToCmdLine("commit", txID)
+	var firstErr error
 	for _, node := range nodes {
 		reply := cluster.Relay(node, c, commitCmd)
-		if err := protocol.Try2ErrorReply(reply); err != nil {
-			return protocol.MakeErrReply("commit pending, will be retried: " + err.Error())
+		if err := protocol.Try2ErrorReply(reply); err != nil && firstErr == nil {
+			firstErr = err
 		}
+	}
+	if firstErr != nil {
+		return protocol.MakeErrReply("commit pending, will be retried: " + firstErr.Error())
 	}
 	cluster.QueueTccFinish(txID)
 	return protocol.MakeIntReply(1)

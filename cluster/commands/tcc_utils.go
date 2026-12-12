@@ -103,15 +103,24 @@ func doTcc(cluster *core.Cluster, c redis.Connection, tx *TccTx) (map[string]red
 	// send commit request
 	commitCmd := utils.ToCmdLine("commit", txId)
 	result := make(map[string]redis.Reply)
-	// 与 prepare 保持相同顺序
+	var firstErr error
+	// 与 prepare 保持相同顺序。
+	// 关键：某个节点提交失败时不能直接 return —— 那样其余参与者会一直持有 key 锁，
+	// 直到看门狗 30s 后才释放，期间同 key 的其它事务全部被阻塞（锁风暴）。
+	// 因此这里继续尝试所有参与者，失败的交由 leader 恢复协程重试。
 	for _, node := range nodes {
 		reply := cluster.Relay(node, c, commitCmd)
 		if err := protocol.Try2ErrorReply(reply); err != nil {
-			// 决定已持久化，绝对不能回滚；交给 leader 恢复协程继续重试。
-			// 客户端可能收到错误，但事务最终会提交；重试是幂等的。
-			return nil, protocol.MakeErrReply("commit pending, will be retried: " + err.Error())
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
 		}
 		result[node] = reply
+	}
+	if firstErr != nil {
+		// 决定已持久化，绝对不能回滚；客户端可能收到错误，但事务最终会提交。
+		return nil, protocol.MakeErrReply("commit pending, will be retried: " + firstErr.Error())
 	}
 
 	// 所有参与者都确认后把决定放入后台批量删除队列：
