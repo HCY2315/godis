@@ -312,20 +312,26 @@ func execStartMigration(cluster *Cluster, c redis.Connection, cmdLine CmdLine) r
 	}
 
 	cluster.slotsManager.mu.Lock()
+	if cluster.slotsManager.importingTask != nil {
+		cluster.slotsManager.mu.Unlock()
+		return protocol.MakeErrReply("ERR another migrating task in progress")
+	}
 	cluster.slotsManager.importingTask = task
 	cluster.slotsManager.mu.Unlock()
 	logger.Infof("received importing task %s,  %d slots to import", task.ID, len(task.Slots))
 	go func() {
 		defer func() {
-			if e := recover(); e != nil {
-				logger.Errorf("panic: %v", e)
-			}
-			// 导入结束（成功或失败）都要释放标记，否则该节点以后无法再接收迁移。
+			// 导入结束（成功或失败）后释放 importingTask，
+			// 否则该节点之后无法再接收新的迁移任务。
 			cluster.slotsManager.mu.Lock()
 			if cluster.slotsManager.importingTask == task {
 				cluster.slotsManager.importingTask = nil
 			}
 			cluster.slotsManager.mu.Unlock()
+
+			if e := recover(); e != nil {
+				logger.Errorf("panic: %v", e)
+			}
 		}()
 		cluster.doImports(task)
 	}()
