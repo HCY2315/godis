@@ -306,6 +306,57 @@ WAIT 1 200 -> :0
 PASS: kill -9 后 AOF 重放恢复 :300 个 key，WAIT 语义正常
 ```
 
+### 5.1 自动化混沌演练
+
+`scripts/chaos-drills.sh` 固化了三类故障场景（无需 root、无需 redis-cli）：
+
+```bash
+BIN=./godis ./scripts/chaos-drills.sh            # 全部
+BIN=./godis ./scripts/chaos-drills.sh pause-replica
+```
+
+| 场景 | 做法 | 期望 |
+|---|---|---|
+| `pause-replica` | `SIGSTOP` 副本进程，超过 `min-replicas-max-lag` | 写返回 `NOREPLICAS`；`SIGCONT` 后写恢复、副本自动追上 |
+| `truncate-aof` | `kill -9` 后把 AOF 截断 5 字节（半条命令） | 重启不 panic，保留有效前缀（实测 99/100） |
+| `kill-during-rewrite` | `BGREWRITEAOF` 进行中 `kill -9` | 重启不 panic，数据完整（实测 3000/3000） |
+
+实测输出：
+
+```
+PASS: 副本假死 → 写拒绝（NOREPLICAS）→ 恢复 → 自动追上
+PASS: AOF 截断后正常重启，保留 99/100 个 key，无 panic
+PASS: AOF 重写中 kill -9 后重启，恢复 3000/3000 个 key，无 panic
+```
+
+### 5.2 需要 root / 独立机器的演练（手动）
+
+以下场景需要真实的内核/磁盘故障，脚本不做自动化，建议在预发环境执行：
+
+1. **真实网络分区**：用 `iptables` 阻断节点间端口，验证
+   - 写屏障触发（`godis_cluster_fencing_rejected_total` 增长）；
+   - 恢复网络后 `cluster.tcc.stats` 归零、复制延迟回落。
+
+   ```bash
+   iptables -A INPUT -p tcp --dport 7501 -j DROP   # 阻断 raft
+   iptables -A INPUT -p tcp --dport 7401 -j DROP   # 阻断 redis
+   # 演练结束后删除规则
+   ```
+
+2. **磁盘满**：用 loop 设备/小容量 tmpfs 作为 `dir`，写到写满为止，
+   验证服务不 panic、AOF 报错可见、恢复空间后写入恢复。
+
+   ```bash
+   dd if=/dev/zero of=/tmp/godis-disk.img bs=1M count=32
+   mkfs.ext4 /tmp/godis-disk.img
+   mount -o loop /tmp/godis-disk.img /mnt/godis
+   # 配置 dir /mnt/godis 后启动
+   ```
+
+3. **迁移中断**：3 节点集群启动后，在 `godis_cluster_migrating_tasks > 0` 时
+   `kill -9` 目标节点，重启后确认 slot 归属收敛、`DBSIZE` 总量正确、
+   无悬挂 TCC 决定。
+
 结论：
 
 - 写约束、WAIT、ACK 上报、故障后恢复都按预期工作；
@@ -336,14 +387,65 @@ PASS: kill -9 后 AOF 重放恢复 :300 个 key，WAIT 语义正常
 ## 7. 后续（P0 剩余项）
 
 1. AOF 默认开启策略 + 崩溃恢复演练纳入 CI（脚本已提供）；
-2. 故障演练：网络分区、磁盘满、AOF 写失败、迁移中断；
+2. 故障演练：已提供 `pause-replica` / `truncate-aof` / `kill-during-rewrite`
+   自动化脚本；网络分区、磁盘满、迁移中断仍需按 5.2 在预发环境手动执行；
 3. ~~可观测性：Prometheus 指标~~ —— 已完成，见 [monitoring.md](./monitoring.md)
    （复制延迟、`NOREPLICAS`、WAIT 超时、TCC pending 等均已暴露）；
 4. TCC 决定恢复上限、重试次数做成可配置，并补充告警文档。
 
 ---
 
-## 8. 相关代码
+## 8. AOF 默认策略（生产建议）
+
+### 决定
+
+- **默认仍保持 `appendonly no`**：与 Redis 一致，避免开发/测试环境凭空产生文件；
+- **集群模式自动启用 persister**（复制强依赖 AOF），无需用户配置；
+- 单机/主从在生产环境**必须显式开启**，否则重启会丢全部数据。
+
+为了不让这个“默认关闭”变成静默故障，新增了启动警告：
+
+```
+[WARN] appendonly is disabled: data will be lost on restart.
+       Set 'appendonly yes' for production (see example-production.conf)
+```
+
+完整生产模板见 [`example-production.conf`](../example-production.conf)。
+
+### fsync 策略选择
+
+| 策略 | 最多丢失 | 吞吐 | 适用 |
+|---|---|---|---|
+| `always` | 0（单条命令级） | 最低 | 金额/订单等不可丢数据 |
+| `everysec` | ~1 秒 | 高 | **推荐默认** |
+| `no` | 由 OS 决定（可能几十秒） | 最高 | 可重放的缓存/离线数据 |
+
+### 容量与重写
+
+- AOF 只追加，文件会持续增长；请监控 `godis_aof_size_bytes`；
+- 定期（如低峰期）执行 `BGREWRITEAOF` 压缩文件；
+- `dir` 使用独立磁盘，预留至少 2 倍数据量空间（重写期间新旧文件并存）；
+- 重写期间发生崩溃已由 `scripts/aof-crash-drill.sh` / `chaos-drills.sh` 覆盖。
+
+### 已存量数据开启 AOF 的步骤
+
+1. 确认 `dbfilename` 指向当前数据快照（若之前用 RDB）；
+2. 配置 `appendonly yes` + `appendfilename`；
+3. 重启：由于 AOF 文件不存在，会先加载 RDB，再开始追加新命令；
+4. 用 `DBSIZE` / 抽样 `GET` 校验数据；
+5. 观察 `godis_aof_enabled=1`、`godis_aof_size_bytes` 开始增长；
+6. 立即做一次 `BGREWRITEAOF`，生成紧凑的基线文件。
+
+### 相关指标
+
+| 指标 | 说明 |
+|---|---|
+| `godis_aof_enabled` | 1=已开启 AOF |
+| `godis_aof_size_bytes` | 当前 AOF 文件大小（用于容量告警） |
+
+---
+
+## 9. 相关代码
 
 | 文件 | 作用 |
 |---|---|
@@ -361,6 +463,8 @@ PASS: kill -9 后 AOF 重放恢复 :300 个 key，WAIT 语义正常
 | `cluster/core/tcc_test.go` | commit/rollback 幂等性测试 |
 | `cluster/raft/fsm_tcc_test.go` | TCC 决定的 Apply/查询/快照/删除测试 |
 | `example.conf` | 配置示例 |
+| `example-production.conf` | 生产推荐配置（AOF/写约束/指标/集群） |
 | `scripts/aof-crash-drill.sh` | kill -9 + AOF 重放的可重复演练脚本 |
+| `scripts/chaos-drills.sh` | 副本假死 / AOF 截断 / 重写中崩溃的混沌演练 |
 | `lib/metrics/*` | Prometheus 指标与 `/metrics` 端点 |
 | `docs/monitoring.md` | 指标清单、告警规则、排查手册 |

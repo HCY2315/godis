@@ -49,4 +49,14 @@ func (server *Server) updateMetrics() {
 		total += int64(keys)
 	}
 	metrics.KeysTotal.Set(total)
+	metrics.MaxMemoryBytes.Set(server.maxMemory)
+
+	// AOF：是否开启 + 当前文件大小（磁盘容量告警用）。
+	if server.persister != nil {
+		metrics.AOFEnabled.Set(1)
+		metrics.AOFSizeBytes.Set(server.persister.Size())
+	} else {
+		metrics.AOFEnabled.Set(0)
+		metrics.AOFSizeBytes.Set(0)
+	}
 }

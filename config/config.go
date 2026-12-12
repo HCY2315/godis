@@ -34,9 +34,15 @@ type ServerProperties struct {
 	Dir          string `cfg:"dir"`           // 工作目录（持久化文件、tmp 都放这）
 	AnnounceHost string `cfg:"announce-host"` // 对外宣告地址（NAT 场景用）
 	MaxClients   int    `cfg:"maxclients"`    // 最大客户端数（超出后新连接会被拒绝）
-	MaxMemory    int64  `cfg:"maxmemory"`     // 最大内存（字节，0=不限制）；超出后拒绝写命令（noeviction 语义）
-	RequirePass  string `cfg:"requirepass"`   // 访问密码
-	Databases    int    `cfg:"databases"`     // 库数量，默认 16
+	MaxMemory    int64  `cfg:"maxmemory"`     // 最大内存（字节，0=不限制）
+	// MaxMemoryPolicy 是内存超限时的策略：
+	//   noeviction（默认）—— 拒绝写命令，保证不丢数据；
+	//   allkeys-lru / allkeys-random —— 在所有 key 中淘汰；
+	//   volatile-lru / volatile-random / volatile-ttl —— 只淘汰设置了 TTL 的 key。
+	// 淘汰采用随机采样（近似 LRU），不维护全局 LRU 链表，避免写路径加锁。
+	MaxMemoryPolicy string `cfg:"maxmemory-policy"`
+	RequirePass     string `cfg:"requirepass"` // 访问密码
+	Databases       int    `cfg:"databases"`   // 库数量，默认 16
 
 	// —— 持久化：AOF / RDB ——
 	AppendOnly        bool   `cfg:"appendonly"`           // 是否开启 AOF

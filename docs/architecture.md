@@ -160,7 +160,7 @@ sequenceDiagram
 flowchart LR
     A[客户端连任意节点] --> B[Cluster.Exec]
     B --> C{命令需要 key?}
-    C -->|是| D[计算 slot = CRC32(hashtag)%1024]
+    C -->|是| D[计算 slot = CRC16(hashtag)%16384]
     D --> E[PickNode: 查 raft FSM]
     E --> F{目标 == 自己?}
     F -->|是| G[LocalExec → database.Server]

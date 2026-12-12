@@ -90,10 +90,10 @@
 
 | 维度 | Godis | Redis Cluster |
 |---|---|---|
-| slot 数 | **1024** | **16384** |
-| slot 计算 | CRC32 % 1024，支持 `{hashtag}` | CRC16 % 16384 |
+| slot 数 | **16384** | **16384** |
+| slot 计算 | **CRC16 % 16384**，支持 `{hashtag}` | CRC16 % 16384 |
 | 元数据一致性 | **Raft**（slot/节点/主从/迁移事件） | Gossip |
-| 客户端模型 | **服务端代理转发（Relay）**，连任意节点即可 | 客户端按 `MOVED/ASK` 重定向 |
+| 客户端模型 | 默认服务端代理；`cluster-redirect yes` 时支持 MOVED 直连 | 客户端按 `MOVED/ASK` 重定向 |
 | 跨 slot 多 key | **TCC 分布式事务**（mset/del/rename） | 多数要求同 slot，否则报错 |
 | 在线迁移 | dirtyKeys 记录 + 收尾加锁补传 | 有 |
 | 跨节点 Pub/Sub | **未实现**（PUBLISH 只在本节点生效） | 有（cluster bus 广播） |
@@ -144,9 +144,9 @@
 | 结论 | 代码位置 |
 |---|---|
 | 无 Lua / Stream / ACL / TLS | 全仓搜索无相关实现 |
-| 无 MOVED/ASK | `cluster/` 无重定向逻辑，只有 `Relay` 转发 |
+| MOVED 已支持，ASK 尚未实现 | `cluster/core/redirect.go`、`cluster/commands/cluster_cmd.go` |
 | 事务回滚 | `database/transaction.go` `undoCmdLines` |
-| slot = 1024 | `cluster/core/utils.go` `SlotCount` |
+| slot = 16384（CRC16） | `lib/utils/slot.go`、`cluster/core/utils.go` `SlotCount` |
 | 跳表 maxLevel = 16 | `datastruct/sortedset/skiplist.go` |
 | quicklist pageSize = 1024 | `datastruct/list/quicklist.go` |
 | maxmemory 用 HeapAlloc | `database/memory.go` |

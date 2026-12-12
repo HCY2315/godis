@@ -1,0 +1,536 @@
+package e2e
+
+import (
+	"context"
+	"fmt"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/redis/go-redis/v9"
+)
+
+var (
+	binPath string
+	binDir  string
+
+	portMu   sync.Mutex
+	usedPort map[int]bool
+)
+
+func TestMain(m *testing.M) {
+	code := func() int {
+		if p := os.Getenv("GODIS_BIN"); p != "" {
+			binPath = p
+			return m.Run()
+		}
+		root, err := filepath.Abs("../..")
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		binDir, err = os.MkdirTemp("", "godis-e2e-bin")
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		binPath = filepath.Join(binDir, "godis")
+		cmd := exec.Command("go", "build", "-o", binPath, ".")
+		cmd.Dir = root
+		if out, err := cmd.CombinedOutput(); err != nil {
+			fmt.Fprintf(os.Stderr, "build godis failed: %v\n%s\n", err, out)
+			return 1
+		}
+		return m.Run()
+	}()
+	if binDir != "" {
+		_ = os.RemoveAll(binDir)
+	}
+	os.Exit(code)
+}
+
+func allocPort(t *testing.T) int {
+	t.Helper()
+	portMu.Lock()
+	defer portMu.Unlock()
+	if usedPort == nil {
+		usedPort = make(map[int]bool)
+	}
+	for i := 0; i < 100; i++ {
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		port := l.Addr().(*net.TCPAddr).Port
+		_ = l.Close()
+		if !usedPort[port] {
+			usedPort[port] = true
+			return port
+		}
+	}
+	t.Fatal("no free port")
+	return 0
+}
+
+type node struct {
+	addr string
+	cmd  *exec.Cmd
+	dir  string
+}
+
+func startNode(t *testing.T, conf, dir string, port int) *node {
+	t.Helper()
+	logFile, err := os.Create(filepath.Join(dir, "server.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(binPath)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "CONFIG="+conf)
+	cmd.Stdout = logFile
+	cmd.Stderr = logFile
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start godis: %v", err)
+	}
+	n := &node{addr: fmt.Sprintf("127.0.0.1:%d", port), cmd: cmd, dir: dir}
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		_ = logFile.Close()
+	})
+	waitPing(t, n.addr)
+	return n
+}
+
+func waitPing(t *testing.T, addr string) {
+	t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		cli := redis.NewClient(&redis.Options{Addr: addr, DialTimeout: 500 * time.Millisecond})
+		err := cli.Ping(context.Background()).Err()
+		_ = cli.Close()
+		if err == nil {
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Fatalf("server %s is not ready", addr)
+}
+
+func writeConf(t *testing.T, dir, content string) string {
+	t.Helper()
+	conf := filepath.Join(dir, "redis.conf")
+	if err := os.WriteFile(conf, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return conf
+}
+
+func startStandalone(t *testing.T) *node {
+	t.Helper()
+	dir := t.TempDir()
+	port := allocPort(t)
+	conf := writeConf(t, dir, fmt.Sprintf(`
+bind 127.0.0.1
+port %d
+dir %s
+appendonly no
+maxclients 1000
+`, port, dir))
+	return startNode(t, conf, dir, port)
+}
+
+func startCluster(t *testing.T, size int) []*node {
+	t.Helper()
+	type spec struct {
+		port, raftPort int
+		dir, conf      string
+	}
+	specs := make([]spec, size)
+	for i := 0; i < size; i++ {
+		specs[i].port = allocPort(t)
+		specs[i].raftPort = allocPort(t)
+		specs[i].dir = t.TempDir()
+	}
+	seed := specs[0].port
+	for i := range specs {
+		extra := ""
+		if i == 0 {
+			extra = "cluster-as-seed yes"
+		} else {
+			extra = fmt.Sprintf("cluster-seed 127.0.0.1:%d", seed)
+		}
+		specs[i].conf = writeConf(t, specs[i].dir, fmt.Sprintf(`
+bind 127.0.0.1
+port %d
+dir %s
+appendonly yes
+cluster-enable yes
+raft-listen-address 127.0.0.1:%d
+raft-advertise-address 127.0.0.1:%d
+cluster-redirect yes
+%s
+`, specs[i].port, specs[i].dir, specs[i].raftPort, specs[i].raftPort, extra))
+	}
+
+	nodes := make([]*node, 0, size)
+	for i := range specs {
+		nodes = append(nodes, startNode(t, specs[i].conf, specs[i].dir, specs[i].port))
+		if i == 0 {
+			waitSlotCoverage(t, nodes[0].addr, 16384)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	waitAllNodesHaveSlots(t, nodes[0].addr, size)
+	// 等待 rebalance 完成（CLUSTER NODES 连续两次一致），
+	// 避免在 slot 迁移窗口里测试基础命令：迁移期间各节点 Raft apply 有毫秒级差异，
+	// 客户端可能收到来回 MOVED 并在重定向次数耗尽后报错。
+	waitClusterStable(t, nodes[0].addr)
+	return nodes
+}
+
+// clusterNodeSlots 解析 CLUSTER NODES，返回 node 数与本节点负责的 slot 总数。
+func clusterNodeSlots(t *testing.T, addr string) (int, int) {
+	t.Helper()
+	cli := redis.NewClient(&redis.Options{Addr: addr, DialTimeout: time.Second})
+	defer cli.Close()
+	text, err := cli.ClusterNodes(context.Background()).Result()
+	if err != nil {
+		return 0, 0
+	}
+	nodeCount, slots := 0, 0
+	for _, line := range strings.Split(text, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 9 {
+			continue
+		}
+		nodeCount++
+		idx := -1
+		for i, f := range fields {
+			if f == "connected" {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 {
+			continue
+		}
+		for _, seg := range fields[idx+1:] {
+			if strings.Contains(seg, "-") {
+				parts := strings.SplitN(seg, "-", 2)
+				start, err1 := strconv.Atoi(parts[0])
+				end, err2 := strconv.Atoi(parts[1])
+				if err1 == nil && err2 == nil {
+					slots += end - start + 1
+				}
+			} else if _, err := strconv.Atoi(seg); err == nil {
+				slots++
+			}
+		}
+	}
+	return nodeCount, slots
+}
+
+func waitSlotCoverage(t *testing.T, addr string, want int) {
+	t.Helper()
+	deadline := time.Now().Add(20 * time.Second)
+	for time.Now().Before(deadline) {
+		_, slots := clusterNodeSlots(t, addr)
+		if slots >= want {
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Fatalf("cluster did not assign %d slots", want)
+}
+
+func waitAllNodesHaveSlots(t *testing.T, seed string, wantNodes int) {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) {
+		n, slots := clusterNodeSlots(t, seed)
+		if n >= wantNodes && slots >= 16384 {
+			// 再确认每个节点都有 slot（避免刚加入、还没分到 slot）。
+			if allNodesHaveSlots(t, seed, wantNodes) {
+				return
+			}
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	t.Fatalf("cluster did not converge to %d nodes with slots", wantNodes)
+}
+
+func clusterNodesText(t *testing.T, addr string) string {
+	t.Helper()
+	cli := redis.NewClient(&redis.Options{Addr: addr, DialTimeout: time.Second})
+	defer cli.Close()
+	text, err := cli.ClusterNodes(context.Background()).Result()
+	if err != nil {
+		return ""
+	}
+	return text
+}
+
+func waitClusterStable(t *testing.T, seed string) {
+	t.Helper()
+	prev := ""
+	stable := 0
+	deadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) {
+		cur := clusterNodesText(t, seed)
+		if cur != "" && cur == prev {
+			stable++
+			if stable >= 2 {
+				return
+			}
+		} else {
+			stable = 0
+			prev = cur
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
+	t.Fatalf("cluster did not become stable")
+}
+
+func allNodesHaveSlots(t *testing.T, seed string, wantNodes int) bool {
+	t.Helper()
+	cli := redis.NewClient(&redis.Options{Addr: seed, DialTimeout: time.Second})
+	defer cli.Close()
+	text, err := cli.ClusterNodes(context.Background()).Result()
+	if err != nil {
+		return false
+	}
+	lines := 0
+	withSlots := 0
+	for _, line := range strings.Split(text, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 9 {
+			continue
+		}
+		lines++
+		idx := -1
+		for i, f := range fields {
+			if f == "connected" {
+				idx = i
+				break
+			}
+		}
+		if idx >= 0 && len(fields) > idx+1 {
+			withSlots++
+		}
+	}
+	return lines >= wantNodes && withSlots >= wantNodes
+}
+
+// slotOf 按 Redis Cluster 规范计算 slot（CRC16-CCITT % 16384）。
+// 测试里独立实现一份，避免直接依赖被测代码。
+func slotOf(key string) int {
+	partition := key
+	if s := strings.IndexByte(key, '{'); s >= 0 {
+		if e := strings.IndexByte(key[s+1:], '}'); e > 0 {
+			partition = key[s+1 : s+1+e]
+		}
+	}
+	var crc uint16
+	for i := 0; i < len(partition); i++ {
+		crc ^= uint16(partition[i]) << 8
+		for j := 0; j < 8; j++ {
+			if crc&0x8000 != 0 {
+				crc = (crc << 1) ^ 0x1021
+			} else {
+				crc <<= 1
+			}
+		}
+	}
+	return int(crc % 16384)
+}
+
+// TestStandaloneClient 用官方 go-redis 客户端验证单机协议兼容性。
+func TestStandaloneClient(t *testing.T) {
+	n := startStandalone(t)
+	ctx := context.Background()
+	cli := redis.NewClient(&redis.Options{Addr: n.addr, DialTimeout: 2 * time.Second})
+	defer cli.Close()
+
+	if err := cli.Ping(ctx).Err(); err != nil {
+		t.Fatalf("ping: %v", err)
+	}
+	if err := cli.Set(ctx, "e2e:s", "v", 0).Err(); err != nil {
+		t.Fatalf("set: %v", err)
+	}
+	if got, err := cli.Get(ctx, "e2e:s").Result(); err != nil || got != "v" {
+		t.Fatalf("get: %q %v", got, err)
+	}
+	if _, err := cli.Get(ctx, "e2e:missing").Result(); err != redis.Nil {
+		t.Fatalf("missing key should be redis.Nil, got %v", err)
+	}
+	if v, err := cli.Incr(ctx, "e2e:n").Result(); err != nil || v != 1 {
+		t.Fatalf("incr: %v %v", v, err)
+	}
+	if err := cli.MSet(ctx, "e2e:a", "1", "e2e:b", "2").Err(); err != nil {
+		t.Fatalf("mset: %v", err)
+	}
+	if vals, err := cli.MGet(ctx, "e2e:a", "e2e:b", "e2e:none").Result(); err != nil || vals[0] != "1" || vals[1] != "2" || vals[2] != nil {
+		t.Fatalf("mget: %v %v", vals, err)
+	}
+
+	// hash / list / set / zset
+	if err := cli.HSet(ctx, "e2e:h", "f", "v").Err(); err != nil {
+		t.Fatalf("hset: %v", err)
+	}
+	if v, err := cli.HGet(ctx, "e2e:h", "f").Result(); err != nil || v != "v" {
+		t.Fatalf("hget: %q %v", v, err)
+	}
+	if err := cli.RPush(ctx, "e2e:l", "a", "b", "c").Err(); err != nil {
+		t.Fatalf("rpush: %v", err)
+	}
+	if vals, err := cli.LRange(ctx, "e2e:l", 0, -1).Result(); err != nil || strings.Join(vals, ",") != "a,b,c" {
+		t.Fatalf("lrange: %v %v", vals, err)
+	}
+	if err := cli.SAdd(ctx, "e2e:set", "x", "y").Err(); err != nil {
+		t.Fatalf("sadd: %v", err)
+	}
+	if ok, err := cli.SIsMember(ctx, "e2e:set", "x").Result(); err != nil || !ok {
+		t.Fatalf("sismember: %v %v", ok, err)
+	}
+	if err := cli.ZAdd(ctx, "e2e:z", redis.Z{Score: 1.5, Member: "m"}).Err(); err != nil {
+		t.Fatalf("zadd: %v", err)
+	}
+	if v, err := cli.ZScore(ctx, "e2e:z", "m").Result(); err != nil || v != 1.5 {
+		t.Fatalf("zscore: %v %v", v, err)
+	}
+
+	// pipeline
+	pipe := cli.Pipeline()
+	for i := 0; i < 200; i++ {
+		pipe.Set(ctx, fmt.Sprintf("e2e:p:%d", i), i, 0)
+	}
+	if _, err := pipe.Exec(ctx); err != nil {
+		t.Fatalf("pipeline: %v", err)
+	}
+
+	// TTL
+	if err := cli.Set(ctx, "e2e:ttl", "v", 2*time.Second).Err(); err != nil {
+		t.Fatalf("set ttl: %v", err)
+	}
+	if ttl, err := cli.TTL(ctx, "e2e:ttl").Result(); err != nil || ttl <= 0 {
+		t.Fatalf("ttl: %v %v", ttl, err)
+	}
+}
+
+// TestClusterClient 用官方 ClusterClient 验证 slot 路由、MOVED、pipeline 与 hashtag。
+func TestClusterClient(t *testing.T) {
+	nodes := startCluster(t, 3)
+	ctx := context.Background()
+	cli := redis.NewClusterClient(&redis.ClusterOptions{
+		Addrs:        []string{nodes[0].addr},
+		DialTimeout:  3 * time.Second,
+		ReadTimeout:  3 * time.Second,
+		WriteTimeout: 3 * time.Second,
+		MaxRetries:   3,
+		MaxRedirects: 10,
+	})
+	defer cli.Close()
+
+	if err := cli.Ping(ctx).Err(); err != nil {
+		t.Fatalf("cluster ping: %v", err)
+	}
+
+	// 500 个 key 覆盖三个节点（客户端会根据 slot 路由；遇到 MOVED 会自动重试）
+	for i := 0; i < 500; i++ {
+		key := fmt.Sprintf("e2e:c:%d", i)
+		if err := cli.Set(ctx, key, i, 0).Err(); err != nil {
+			t.Fatalf("cluster set %s: %v", key, err)
+		}
+	}
+	for i := 0; i < 500; i += 37 {
+		key := fmt.Sprintf("e2e:c:%d", i)
+		if got, err := cli.Get(ctx, key).Result(); err != nil || got != strconv.Itoa(i) {
+			t.Fatalf("cluster get %s: %q %v", key, got, err)
+		}
+	}
+
+	// pipeline
+	pipe := cli.Pipeline()
+	for i := 0; i < 300; i++ {
+		pipe.Set(ctx, fmt.Sprintf("e2e:cp:%d", i), i, 0)
+	}
+	if _, err := pipe.Exec(ctx); err != nil {
+		t.Fatalf("cluster pipeline: %v", err)
+	}
+	if v, err := cli.Get(ctx, "e2e:cp:299").Result(); err != nil || v != "299" {
+		t.Fatalf("cluster pipeline get: %q %v", v, err)
+	}
+
+	// hashtag：保证同 slot，多键命令在直连模式下可用
+	if err := cli.MSet(ctx, "{e2e}:a", "1", "{e2e}:b", "2").Err(); err != nil {
+		t.Fatalf("hashtag mset: %v", err)
+	}
+	if vals, err := cli.MGet(ctx, "{e2e}:a", "{e2e}:b").Result(); err != nil || vals[0] != "1" || vals[1] != "2" {
+		t.Fatalf("hashtag mget: %v %v", vals, err)
+	}
+
+	// CLUSTER SLOTS 必须可被客户端解析
+	slots, err := cli.ClusterSlots(ctx).Result()
+	if err != nil {
+		t.Fatalf("cluster slots: %v", err)
+	}
+	total := 0
+	for _, s := range slots {
+		total += int(s.End - s.Start + 1)
+	}
+	if total != 16384 {
+		t.Fatalf("cluster slots covers %d, want 16384", total)
+	}
+	// Redis 标准 slot 校验：CLUSTER KEYSLOT foo 应为 12182。
+	if slot, err := cli.ClusterKeySlot(ctx, "foo").Result(); err != nil || slot != 12182 {
+		t.Fatalf("cluster keyslot foo = %d, %v (want 12182)", slot, err)
+	}
+
+	// 跨 slot 多键：cluster-redirect yes 时服务端返回 CROSSSLOT
+	k1, k2 := "", ""
+	for i := 0; i < 1000; i++ {
+		a := fmt.Sprintf("e2e:x:%d", i)
+		b := fmt.Sprintf("e2e:y:%d", i)
+		if slotOf(a) != slotOf(b) {
+			k1, k2 = a, b
+			break
+		}
+	}
+	if k1 != "" {
+		err := cli.MSet(ctx, k1, "1", k2, "2").Err()
+		if err == nil || !strings.Contains(err.Error(), "CROSSSLOT") {
+			t.Fatalf("cross-slot mset should return CROSSSLOT, got %v", err)
+		}
+	}
+}
+
+// TestClusterHashtagPipeline 验证同 slot 的 pipeline 在集群模式下可用。
+func TestClusterHashtagPipeline(t *testing.T) {
+	nodes := startCluster(t, 3)
+	ctx := context.Background()
+	cli := redis.NewClusterClient(&redis.ClusterOptions{
+		Addrs:        []string{nodes[0].addr},
+		MaxRetries:   3,
+		MaxRedirects: 10,
+	})
+	defer cli.Close()
+
+	pipe := cli.Pipeline()
+	for i := 0; i < 100; i++ {
+		pipe.Set(ctx, fmt.Sprintf("{pipe}:k:%d", i), i, 0)
+	}
+	if _, err := pipe.Exec(ctx); err != nil {
+		t.Fatalf("hashtag pipeline: %v", err)
+	}
+	vals, err := cli.MGet(ctx, "{pipe}:k:0", "{pipe}:k:50", "{pipe}:k:99").Result()
+	if err != nil || vals[0] != "0" || vals[1] != "50" || vals[2] != "99" {
+		t.Fatalf("hashtag mget: %v %v", vals, err)
+	}
+}

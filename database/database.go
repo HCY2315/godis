@@ -3,6 +3,7 @@ package database
 
 import (
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/hdt3213/godis/datastruct/dict"
@@ -14,12 +15,37 @@ import (
 )
 
 // 字典分片数：传给 dict.MakeConcurrent 作为“初始分片数”（内部会向上取整到 2 的幂）。
-// dataDictSize = 65536 个分片，按估算的最大 key 数设置，分片越多锁冲突越少、并发越高；
-// ttlDictSize  = 1024 个分片，因为有过期时间的 key 通常远少于总 key 数，用小一点省内存。
+//
+// 历史原因这里曾是 1<<16，且每个 DB 都建 3 张这样的表：
+//
+//	16 DB × 3 表 × 65536 分片 = 300 多万个分片，
+//
+// 仅空实例的 Go 堆就接近 200MB，导致 maxmemory 设小一点就永远超限。
+// 现在改成每张表 8192 分片（16 DB × 3 表 ≈ 39 万），空实例内存约 30MB；
+// 相比 1024 分片能显著降低高并发下的锁竞争，同时远低于原来的 300 万。
 const (
-	dataDictSize = 1 << 16
-	ttlDictSize  = 1 << 10
+	dataDictSize = 1 << 13
+	ttlDictSize  = 1 << 8
 )
+
+// coarseNowUnix 是「秒级粗粒度时钟」，供近似 LRU 使用。
+//
+// 为什么不用 time.Now()：
+//
+//	每条命令都会访问多个 key，如果每次访问都调 time.Now()（~几十 ns + 时钟读取），
+//	在高 QPS 下会变成可观的固定开销。LRU 只需要秒级精度，
+//	因此用一个后台协程每秒刷新一次，热路径只做一次原子读。
+var coarseNowUnix int64 = time.Now().Unix()
+
+func init() {
+	go func() {
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+		for range ticker.C {
+			atomic.StoreInt64(&coarseNowUnix, time.Now().Unix())
+		}
+	}()
+}
 
 // DB —— 命名含义：单个数据库（redis 有 16 个，用下标区分）。
 // 用途：存数据、执行命令、维护过期时间与 WATCH 版本号。
@@ -182,11 +208,36 @@ func (db *DB) GetEntity(key string) (*database.DataEntity, bool) {
 		return nil, false
 	}
 	entity, _ := raw.(*database.DataEntity)
+	// 近似 LRU：记录最近访问的「秒」，只在跨秒时写一次。
+	now := atomic.LoadInt64(&coarseNowUnix)
+	if now > atomic.LoadInt64(&entity.LastAccess) {
+		atomic.StoreInt64(&entity.LastAccess, now)
+	}
 	return entity, true
+}
+
+// GetRawEntity 与 GetEntity 相同，但不会刷新 LastAccess。
+// 供内存淘汰采样使用：采样本身不应把 key 变“新”，否则 LRU 会失真。
+func (db *DB) GetRawEntity(key string) (*database.DataEntity, bool) {
+	raw, ok := db.data.GetWithLock(key)
+	if !ok {
+		return nil, false
+	}
+	if db.IsExpired(key) {
+		return nil, false
+	}
+	entity, _ := raw.(*database.DataEntity)
+	return entity, true
+}
+
+// RandomKeys 返回至多 n 个随机 key（可能重复），用于内存淘汰与 TTL 统计。
+func (db *DB) RandomKeys(n int) []string {
+	return db.data.RandomKeys(n)
 }
 
 // PutEntity a DataEntity into DB
 func (db *DB) PutEntity(key string, entity *database.DataEntity) int {
+	entity.LastAccess = atomic.LoadInt64(&coarseNowUnix)
 	ret := db.data.PutWithLock(key, entity)
 	// db.insertCallback may be set as nil, during `if` and actually callback
 	// so introduce a local variable `cb`
@@ -198,11 +249,13 @@ func (db *DB) PutEntity(key string, entity *database.DataEntity) int {
 
 // PutIfExists edit an existing DataEntity
 func (db *DB) PutIfExists(key string, entity *database.DataEntity) int {
+	entity.LastAccess = atomic.LoadInt64(&coarseNowUnix)
 	return db.data.PutIfExistsWithLock(key, entity)
 }
 
 // PutIfAbsent insert an DataEntity only if the key not exists
 func (db *DB) PutIfAbsent(key string, entity *database.DataEntity) int {
+	entity.LastAccess = atomic.LoadInt64(&coarseNowUnix)
 	ret := db.data.PutIfAbsentWithLock(key, entity)
 	// db.insertCallback may be set as nil, during `if` and actually callback
 	// so introduce a local variable `cb`

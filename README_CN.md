@@ -109,6 +109,10 @@ MSET (10 keys): 88417.33 requests per second, p50=3.687 msec
 - **集群设计**：[docs/cluster-design.md](./docs/cluster-design.md) —— slot、Raft、迁移、故障转移、一致性
 - **数据可靠性**：[docs/reliability.md](./docs/reliability.md) —— WAIT、min-replicas-to-write、ACK/offset 记账、故障演练
 - **可观测性**：[docs/monitoring.md](./docs/monitoring.md) —— Prometheus 指标、告警规则、排查手册
+- **CI 与演练**：[docs/ci.md](./docs/ci.md) —— 一键校验、崩溃/混沌演练
+- **压测指南**：[docs/benchmark.md](./docs/benchmark.md) —— 单机、集群代理/直连、多机扩展性
+- **内存与淘汰**：[docs/maxmemory.md](./docs/maxmemory.md) —— 淘汰策略、近似 LRU、指标与边界
+- **端到端兼容性**：[tests/e2e](./tests/e2e/README.md) —— 用官方 go-redis 验证单机与 3 节点集群
 - **与 Redis 的差异**：[docs/vs-redis.md](./docs/vs-redis.md) —— 哪些兼容、哪些**不兼容**
 
 ![Godis 架构图](./docs/architecture.svg)

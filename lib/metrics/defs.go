@@ -64,9 +64,21 @@ var (
 	MaxMemoryBytes = Default.Gauge(
 		"godis_maxmemory_bytes",
 		"Configured maxmemory in bytes (0 means unlimited).")
+	MemoryOverLimit = Default.Gauge(
+		"godis_memory_over_limit",
+		"1 if used memory is above maxmemory and writes are being rejected.")
+	EvictedKeysTotal = Default.Counter(
+		"godis_evicted_keys_total",
+		"Total number of keys evicted due to maxmemory policy.")
 	KeysTotal = Default.Gauge(
 		"godis_keys",
 		"Total number of keys across all databases.")
+	AOFEnabled = Default.Gauge(
+		"godis_aof_enabled",
+		"1 if AOF persistence is enabled, otherwise 0.")
+	AOFSizeBytes = Default.Gauge(
+		"godis_aof_size_bytes",
+		"Current append-only file size in bytes.")
 )
 
 // 集群相关。

@@ -1,14 +1,13 @@
 /*
  * 集群公共工具：slot 计算、内部命令（如获取 raft 已提交位置）等。
- * 命名说明：slot 是 key 的归属分片，godis 用 1024 个 slot（Redis 用 16384）。
+ * 命名说明：slot 是 key 的归属分片。为兼容主流 Redis 客户端，
+ * 使用 Redis Cluster 规范：CRC16(key) % 16384（支持 {hashtag}）。
  */
 package core
 
 import (
 	"errors"
-	"hash/crc32"
 	"net"
-	"strings"
 
 	"github.com/hdt3213/godis/interface/redis"
 	"github.com/hdt3213/godis/lib/utils"
@@ -16,8 +15,9 @@ import (
 	"github.com/hdt3213/godis/redis/protocol"
 )
 
-// SlotCount —— 命名含义：slot 总数（key 按 CRC32 映射到其中某个 slot）。
-const SlotCount int = 1024
+// SlotCount —— 命名含义：slot 总数。
+// 与 Redis Cluster 保持一致（16384），否则标准客户端的 slot 计算无法对上服务端路由。
+const SlotCount int = utils.RedisSlotCount
 
 const getCommittedIndexCommand = "raft.committedindex"
 
@@ -66,22 +66,13 @@ func (cluster *Cluster) SlaveOf(master string) error {
 	return nil
 }
 
-// GetPartitionKey extract hashtag
+// GetPartitionKey extract hashtag（保留此函数供测试/兼容使用，实现已迁移到 lib/utils）。
 func GetPartitionKey(key string) string {
-	beg := strings.Index(key, "{")
-	if beg == -1 {
-		return key
-	}
-	end := strings.Index(key, "}")
-	if end == -1 || end == beg+1 {
-		return key
-	}
-	return key[beg+1 : end]
+	return utils.RedisPartitionKey(key)
 }
 
 func defaultGetSlotImpl(cluster *Cluster, key string) uint32 {
-	partitionKey := GetPartitionKey(key)
-	return crc32.ChecksumIEEE([]byte(partitionKey)) % uint32(SlotCount)
+	return utils.RedisClusterSlot(key)
 }
 
 func (cluster *Cluster) GetSlot(key string) uint32 {

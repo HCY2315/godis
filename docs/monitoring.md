@@ -90,6 +90,9 @@ histogram_quantile(0.99,
 | `godis_wait_total` | counter | `WAIT` 调用次数 |
 | `godis_wait_timeout_total` | counter | 未达到要求副本数的 `WAIT` 次数 |
 | `godis_write_rejected_total{reason}` | counter | 执行前被拒绝的写命令：`no_replicas` / `oom` / `readonly_slave` |
+| `godis_memory_over_limit` | gauge | 1=已超 maxmemory（noeviction 下写被拒） |
+| `godis_evicted_keys_total` | counter | 因 maxmemory 策略被淘汰的 key 数 |
+| `godis_aof_enabled` / `godis_aof_size_bytes` | gauge | AOF 是否开启、文件大小 |
 
 ### 2.4 集群
 
@@ -109,6 +112,26 @@ histogram_quantile(0.99,
 
 `go_goroutines`、`go_memstats_alloc_bytes`、`go_memstats_sys_bytes`、
 `go_memstats_heap_inuse_bytes`、`go_memstats_next_gc_bytes`、`go_gc_cycles_total`。
+
+---
+
+## 2.6 Grafana 面板
+
+仓库自带一个可直接导入的面板：
+
+```
+deploy/grafana/godis-dashboard.json   # 由 generate.py 生成
+```
+
+覆盖：
+
+- QPS by command / 错误率 / p99 延迟；
+- 连接数、内存（used vs maxmemory）、key 总数；
+- 在线副本数、副本最大 ACK 延迟；
+- 写拒绝原因（no_replicas / oom / readonly_slave）；
+- raft leader 数、TCC pending / recovered / failures、迁移任务、MOVED/CROSSSLOT/fencing。
+
+导入方式与 provisioning 示例见 [`deploy/grafana/README.md`](../deploy/grafana/README.md)。
 
 ---
 

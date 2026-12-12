@@ -45,7 +45,7 @@ Godis 集群是一种 **服务端集群（Server-side Cluster）**：
         │  ├─ AOF / RDB    │  │  ├─ AOF / RDB    │  │  ├─ AOF / RDB    │
         │  └─ 主从复制      │  │  └─ 主从复制      │  │  └─ 主从复制      │
         └────────┬─────────┘  └────────┬─────────┘  └────────┬─────────┘
-                 │  slot 0~341        │  slot 342~682        │  slot 683~1023
+                 │  slot 0~5460       │  slot 5461~10922     │  slot 10923~16383
                  └────────────────────┴──────────────────────┘
                         节点间内部命令（cluster.* / slaveof / psync）
 ```
@@ -54,8 +54,8 @@ Godis 集群是一种 **服务端集群（Server-side Cluster）**：
 
 | 维度 | Godis | Redis Cluster |
 |---|---|---|
-| Slot 数量 | **1024** | 16384 |
-| Slot 计算 | CRC32 % 1024 | CRC16 % 16384 |
+| Slot 数量 | **16384** | 16384 |
+| Slot 计算 | **CRC16 % 16384**（与 Redis 一致） | CRC16 % 16384 |
 | 元数据同步 | **Raft（强一致）** | Gossip（最终一致） |
 | 路由方式 | **服务端代理转发** | 客户端 MOVED/ASK 重定向 |
 | 数据复制 | 主从异步 | 主从异步 |
@@ -87,18 +87,21 @@ Godis 集群是一种 **服务端集群（Server-side Cluster）**：
 ### 3.1 Slot 计算
 
 ```go
-// cluster/core/utils.go
-const SlotCount int = 1024
+// lib/utils/slot.go（实现）
+const RedisSlotCount = 16384
 
-func GetPartitionKey(key string) string {
-    // 支持 hashtag：{user1000}.name → user1000
-}
+// cluster/core/utils.go
+const SlotCount int = utils.RedisSlotCount
 
 func defaultGetSlotImpl(cluster *Cluster, key string) uint32 {
-    partitionKey := GetPartitionKey(key)
-    return crc32.ChecksumIEEE([]byte(partitionKey)) % uint32(SlotCount)
+    // CRC16(partitionKey) % 16384，与 Redis Cluster / go-redis 完全一致
+    return utils.RedisClusterSlot(key)
 }
 ```
+
+> 兼容性：旧版本使用 1024 slot（CRC32），标准客户端按 16384 计算 slot，
+> 会出现大量 `Hash slot not served`。本版本已对齐 Redis；
+> 旧集群元数据无法原地升级，启动时会检测并拒绝，需要重建集群（见 e2e README）。
 
 **Hashtag 的作用**：让多个 key 强制落在同一 slot，从而使多 key 命令（`MSET`/`RENAME`）
 可以在单节点内完成，避免跨节点事务。
@@ -733,6 +736,9 @@ $ MSET {t}:a v1 {t}:b v2      # hashtag 让 key 同 slot
 - 直连模式要求客户端**支持 MOVED**（redis-cli -c、go-redis ClusterClient 等）；
   普通单机客户端会直接看到 `-MOVED` 错误，因此**默认关闭**。
 - 仍然推荐用 hashtag 把相关 key 放到同一 slot：既避免 CROSSSLOT，也避免跨节点事务。
+- slot 迁移窗口内，各节点元数据 apply 存在毫秒级差异，客户端可能短暂收到
+  来回 `MOVED`；建议客户端 `MaxRedirects` 设为 5~10 并做有限重试。
+  `ASK/ASKING` 尚未实现（规划中）。
 - 迁移期间 slot 归属仍以 Raft 中的当前 owner 为准，客户端可能收到一次 MOVED 后重试成功。
 
 ---

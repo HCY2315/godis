@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"io/ioutil"
+	"net"
 	"os"
 	"path"
 	"testing"
@@ -19,7 +20,20 @@ import (
 	"github.com/hdt3213/godis/redis/protocol/asserts"
 )
 
+// requireLocalRedis 跳过依赖本机 6379 的用例。
+// 这些用例需要一个真实 Redis 作为 master，CI/沙箱环境通常没有；
+// 直接 skip 比让 go test ./... 永远失败更合理。
+func requireLocalRedis(t *testing.T) {
+	t.Helper()
+	conn, err := net.DialTimeout("tcp", "127.0.0.1:6379", 200*time.Millisecond)
+	if err != nil {
+		t.Skip("skip: local redis at 127.0.0.1:6379 is not available")
+	}
+	_ = conn.Close()
+}
+
 func TestReplicationSlaveSide(t *testing.T) {
+	requireLocalRedis(t)
 	tmpDir, err := ioutil.TempDir("", "godis")
 	if err != nil {
 		t.Error(err)
@@ -172,6 +186,7 @@ func TestReplicationSlaveSide(t *testing.T) {
 }
 
 func TestReplicationFailover(t *testing.T) {
+	requireLocalRedis(t)
 	tmpDir, err := os.MkdirTemp("", "godis")
 	if err != nil {
 		t.Error(err)

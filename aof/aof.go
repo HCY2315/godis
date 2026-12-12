@@ -100,6 +100,19 @@ type Persister struct {
 	buffer []CmdLine
 }
 
+// Size 返回当前 AOF 文件大小（字节）；文件不可用时返回 0。
+// 供 /metrics 暴露 `godis_aof_size_bytes`，便于做磁盘容量告警。
+func (persister *Persister) Size() int64 {
+	if persister.aofFile == nil {
+		return 0
+	}
+	info, err := persister.aofFile.Stat()
+	if err != nil {
+		return 0
+	}
+	return info.Size()
+}
+
 // NewPersister —— 用途：创建一个 AOF 持久化器，是启用 AOF 的入口。
 // 参数：
 //

@@ -13,6 +13,7 @@
 package core
 
 import (
+	"fmt"
 	"sync/atomic"
 	"time"
 
@@ -174,6 +175,14 @@ func NewCluster(cfg *Config) (*Cluster, error) {
 		}
 	}
 
+	// 兼容性校验：老版本集群使用 1024 个 slot（CRC32），新版本改为 Redis 标准的
+	// 16384 个 slot（CRC16）。两者无法原地平滑升级：客户端按 16384 计算 slot，
+	// 旧元数据只覆盖 0..1023，会导致大量 "Hash slot not served"。
+	// 这里直接拒绝启动并给出明确指引，避免生产静默错乱。
+	if err := validateClusterSlotLayout(raftNode.FSM); err != nil {
+		return nil, err
+	}
+
 	// record slow log
 	cluster.slogLogger = dbimpl.NewSlowLogger(config.Properties.SlowLogMaxLen, config.Properties.SlowLogSlowerThan)
 
@@ -200,4 +209,24 @@ func (cluster *Cluster) Close() {
 // LoadRDB real implementation of loading rdb file
 func (cluster *Cluster) LoadRDB(dec *rdbcore.Decoder) error {
 	return cluster.db.LoadRDB(dec)
+}
+
+// validateClusterSlotLayout 检查现有 Raft 元数据是否使用当前版本的 slot 布局。
+//
+// 说明：
+//   - 新集群初始化后恰好有 SlotCount 个 slot；
+//   - 迁移过程中 Slot2Node 仍然覆盖全部 slot（owner 在迁移完成前不变）；
+//   - 旧版本集群只有 1024 个 slot，直接拒绝启动。
+func validateClusterSlotLayout(fsm *raft.FSM) error {
+	total := 0
+	fsm.WithReadLock(func(f *raft.FSM) {
+		total = len(f.Slot2Node)
+	})
+	if total == 0 || total == SlotCount {
+		return nil
+	}
+	return fmt.Errorf("incompatible cluster metadata: found %d slots, this build requires %d "+
+		"(Redis-compatible CRC16/16384). Existing 1024-slot clusters cannot be upgraded in place; "+
+		"backup data, stop all nodes, remove the raft data directory on every node, and recreate the cluster",
+		total, SlotCount)
 }

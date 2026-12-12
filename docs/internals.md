@@ -328,7 +328,7 @@ StartRewrite（暂停写入 + 记录当前文件大小）
 
 | 机制 | 实现 |
 |---|---|
-| 分片 | **1024 slot**，`CRC32(hashtag) % 1024`；支持 `{tag}` |
+| 分片 | **16384 slot**，`CRC16(hashtag) % 16384`（与 Redis 客户端一致）；支持 `{tag}` |
 | 路由 | `Relay`：目标是自己则本地执行，否则从连接池借客户端转发 |
 | 元数据 | Raft（hashicorp/raft + bbolt）复制 slot 归属、节点、主从、迁移/故障事件 |
 | 迁移 | dirtyKeys 记录 + 收尾加锁补传，保证迁移期间不丢写 |

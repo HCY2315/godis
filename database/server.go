@@ -51,9 +51,14 @@ type Server struct {
 	memoryOverLimit int32
 
 	// 写同步约束（构造时从配置读入，热路径不再访问全局 config）：
-	// minReplicasToWrite <= 0 表示关闭；minReplicasMaxLag 为 0 表示不检查 ACK 延迟。
 	minReplicasToWrite int
 	minReplicasMaxLag  int
+
+	// 内存上限与淘汰策略（构造时固化；0 表示不限制）。
+	maxMemory       int64
+	maxMemoryPolicy string
+	// lastEvictNano 是上次由写路径触发淘汰的时间（UnixNano），用于节流。
+	lastEvictNano int64
 }
 
 func fileExists(filename string) bool {
@@ -118,6 +123,12 @@ func NewStandaloneServer() *Server {
 		// 此后每次写命令都会经 db.addAof -> persister.SaveCmdLine 追加进 AOF 文件。
 		server.bindPersister(aofHandler)
 	}
+	if !needPersister {
+		// 开源版默认 appendonly=no（与 Redis 一致，兼容开发场景）。
+		// 但生产环境必须显式开启，否则重启会丢掉全部数据。
+		logger.Warn("appendonly is disabled: data will be lost on restart. " +
+			"Set 'appendonly yes' for production (see example-production.conf)")
+	}
 	// RDB 加载条件：配置了 RDB 文件，且“没有有效的 AOF”。
 	// 因为 AOF 通常比 RDB 更新，若两者都存在，以 AOF 为准，跳过 RDB，避免用旧快照覆盖新数据。
 	if config.Properties.RDBFilename != "" && !validAof {
@@ -135,6 +146,8 @@ func NewStandaloneServer() *Server {
 	// 也避免运行期配置指针被替换造成数据竞争。
 	server.minReplicasToWrite = config.Properties.MinReplicasToWrite
 	server.minReplicasMaxLag = config.Properties.MinReplicasMaxLag
+	server.maxMemory = config.Properties.MaxMemory
+	server.maxMemoryPolicy = normalizeMaxMemoryPolicy(config.Properties.MaxMemoryPolicy)
 
 	// 内存保护：配置了 maxmemory 才启动采样协程（noeviction：超限后拒绝写）
 	server.closeChan = make(chan struct{})
@@ -198,11 +211,15 @@ func (server *Server) Exec(c redis.Connection, cmdLine [][]byte) (result redis.R
 	if !isAuthenticated(c) {
 		return protocol.MakeErrReply("NOAUTH Authentication required")
 	}
-	// 内存保护（noeviction）：超过 maxmemory 时拒绝写命令，但放行读命令。
-	// 这样既能防止把进程撑到 OOM，又不会让监控/查询完全不可用。
+	// 内存保护：
+	//   - noeviction：超过 maxmemory 时拒绝写命令，但放行读命令；
+	//   - allkeys-*/volatile-*：写路径主动触发一小批淘汰，不拒绝写入。
 	if atomic.LoadInt32(&server.memoryOverLimit) == 1 && IsWriteCommand(cmdName) {
-		metrics.WriteRejectedTotal.With("oom").Inc()
-		return protocol.MakeErrReply("OOM command not allowed when used memory > 'maxmemory'")
+		if server.maxMemoryPolicy == policyNoEviction {
+			metrics.WriteRejectedTotal.With("oom").Inc()
+			return protocol.MakeErrReply("OOM command not allowed when used memory > 'maxmemory'")
+		}
+		server.maybeEvict()
 	}
 	// info
 	if cmdName == "info" {
@@ -449,6 +466,20 @@ func (server *Server) ExecMulti(conn redis.Connection, watching map[string]uint3
 				metrics.WriteRejectedTotal.With("no_replicas").Inc()
 				return protocol.MakeErrReply("NOREPLICAS Not enough good replicas to write.")
 			}
+			break
+		}
+	}
+	// maxmemory：noeviction 时事务里的写命令同样拒绝；淘汰策略则触发淘汰。
+	if atomic.LoadInt32(&server.memoryOverLimit) == 1 {
+		for _, cmdLine := range cmdLines {
+			if len(cmdLine) == 0 || !IsDataWriteCommand(string(cmdLine[0])) {
+				continue
+			}
+			if server.maxMemoryPolicy == policyNoEviction {
+				metrics.WriteRejectedTotal.With("oom").Inc()
+				return protocol.MakeErrReply("OOM command not allowed when used memory > 'maxmemory'")
+			}
+			server.maybeEvict()
 			break
 		}
 	}

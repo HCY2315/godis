@@ -118,6 +118,10 @@ MSET (10 keys): 88417.33 requests per second, p50=3.687 msec
 - **Cluster design**: [docs/cluster-design.md](./docs/cluster-design.md) — slots, Raft, migration, failover, consistency
 - **Data reliability**: [docs/reliability.md](./docs/reliability.md) — WAIT, min-replicas-to-write, ACK/offset accounting, failure drill
 - **Monitoring**: [docs/monitoring.md](./docs/monitoring.md) — Prometheus metrics, alert rules, runbook
+- **CI & drills**: [docs/ci.md](./docs/ci.md) — one-command verification, crash/chaos drills
+- **Benchmarking**: [docs/benchmark.md](./docs/benchmark.md) — single-node, clustered (proxy/direct) and multi-host tests
+- **maxmemory & eviction**: [docs/maxmemory.md](./docs/maxmemory.md) — policies, approximate LRU, metrics, limits
+- **E2E compatibility**: [tests/e2e](./tests/e2e/README.md) — official go-redis client against standalone & 3-node cluster
 - **Godis vs Redis**: [docs/vs-redis.md](./docs/vs-redis.md) — what is compatible and what is **not**
 
 ![Godis Architecture](./docs/architecture.svg)

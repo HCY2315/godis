@@ -59,4 +59,7 @@ type DBEngine interface {
 // 通过运行时类型断言分派到对应的命令实现。
 type DataEntity struct {
 	Data interface{}
+	// LastAccess 是最近一次读/写该 key 的 UnixNano 时间，用于近似 LRU 淘汰。
+	// 读路径用原子写刷新，避免为每次访问额外加锁。
+	LastAccess int64
 }

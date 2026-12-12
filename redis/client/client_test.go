@@ -2,16 +2,29 @@ package client
 
 import (
 	"bytes"
+	"net"
+	"testing"
+	"time"
+
 	"github.com/hdt3213/godis/lib/logger"
 	"github.com/hdt3213/godis/lib/utils"
 	"github.com/hdt3213/godis/redis/protocol"
 	"github.com/hdt3213/godis/redis/protocol/asserts"
 	"strconv"
-	"testing"
-	"time"
 )
 
+// requireLocalRedis 跳过依赖本机 6379 的用例（CI/沙箱通常没有 Redis）。
+func requireLocalRedis(t *testing.T) {
+	t.Helper()
+	conn, err := net.DialTimeout("tcp", "127.0.0.1:6379", 200*time.Millisecond)
+	if err != nil {
+		t.Skip("skip: local redis at 127.0.0.1:6379 is not available")
+	}
+	_ = conn.Close()
+}
+
 func TestClient(t *testing.T) {
+	requireLocalRedis(t)
 	logger.Setup(&logger.Settings{
 		Path:       "logs",
 		Name:       "godis",
@@ -112,6 +125,7 @@ func TestClient(t *testing.T) {
 }
 
 func TestReconnect(t *testing.T) {
+	requireLocalRedis(t)
 	logger.Setup(&logger.Settings{
 		Path:       "logs",
 		Name:       "godis",
