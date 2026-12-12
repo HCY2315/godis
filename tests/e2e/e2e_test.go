@@ -1033,6 +1033,10 @@ func TestClusterFailover(t *testing.T) {
 	waitFailover(t, seed, victim.addr, newMaster.addr, 60*time.Second,
 		append(masters, replicas...)...)
 
+	// 故障节点已死，客户端本地路由仍是旧表；显式刷新一次，
+	// 避免对已宕机节点反复 dial（go-redis 对连接失败不会像 MOVED 那样立即重载）。
+	cli.ReloadState(ctx)
+
 	// 客户端应能读到全部数据（过程中允许短暂重试）。
 	for i, key := range keys {
 		var got string
