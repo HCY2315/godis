@@ -146,6 +146,45 @@ maxclients 1000
 	return startNode(t, conf, dir, port)
 }
 
+// startJoinNode 启动一个加入已有集群的新节点（用于触发 rebalance/迁移）。
+func startJoinNode(t *testing.T, seedAddr string) *node {
+	t.Helper()
+	_, portStr, err := net.SplitHostPort(seedAddr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedPort, err := strconv.Atoi(portStr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	port := allocPort(t)
+	raftPort := allocPort(t)
+	conf := writeConf(t, dir, fmt.Sprintf(`
+bind 127.0.0.1
+port %d
+dir %s
+appendonly yes
+cluster-enable yes
+raft-listen-address 127.0.0.1:%d
+raft-advertise-address 127.0.0.1:%d
+cluster-redirect yes
+cluster-seed 127.0.0.1:%d
+`, port, dir, raftPort, raftPort, seedPort))
+	return startNode(t, conf, dir, port)
+}
+
+// isTransientClusterErr 判断迁移/路由抖动类错误；这些错误可以安全重试。
+func isTransientClusterErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "MOVED") || strings.Contains(msg, "ASK") ||
+		strings.Contains(msg, "TRYAGAIN") || strings.Contains(msg, "CLUSTERDOWN") ||
+		strings.Contains(msg, "connection") || strings.Contains(msg, "timeout")
+}
+
 func startCluster(t *testing.T, size int) []*node {
 	t.Helper()
 	type spec struct {
@@ -532,5 +571,80 @@ func TestClusterHashtagPipeline(t *testing.T) {
 	vals, err := cli.MGet(ctx, "{pipe}:k:0", "{pipe}:k:50", "{pipe}:k:99").Result()
 	if err != nil || vals[0] != "0" || vals[1] != "50" || vals[2] != "99" {
 		t.Fatalf("hashtag mget: %v %v", vals, err)
+	}
+}
+
+// TestClusterAskDuringMigration 在集群扩容（3 -> 4 节点）触发 slot 迁移时持续读写，
+// 验证客户端能正确处理 ASK/ASKING 与迁移窗口，不出现未处理错误。
+func TestClusterAskDuringMigration(t *testing.T) {
+	nodes := startCluster(t, 3)
+	seed := nodes[0].addr
+	cli := redis.NewClusterClient(&redis.ClusterOptions{
+		Addrs:        []string{seed},
+		DialTimeout:  3 * time.Second,
+		ReadTimeout:  3 * time.Second,
+		WriteTimeout: 3 * time.Second,
+		MaxRetries:   5,
+		MaxRedirects: 20,
+	})
+	defer cli.Close()
+	ctx := context.Background()
+	if err := cli.Ping(ctx).Err(); err != nil {
+		t.Fatalf("cluster ping: %v", err)
+	}
+
+	// 启动第 4 个节点，触发 rebalance（slot 迁移）。
+	startJoinNode(t, seed)
+
+	const rounds = 20000
+	errCh := make(chan error, 1)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; i < rounds; i++ {
+			key := fmt.Sprintf("e2e:mig:%d", i)
+			var err error
+			for attempt := 0; attempt < 10; attempt++ {
+				if err = cli.Set(ctx, key, i, 0).Err(); err == nil || !isTransientClusterErr(err) {
+					break
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			if err != nil {
+				errCh <- fmt.Errorf("set %s: %w", key, err)
+				return
+			}
+			var got string
+			for attempt := 0; attempt < 10; attempt++ {
+				got, err = cli.Get(ctx, key).Result()
+				if err == nil || !isTransientClusterErr(err) {
+					break
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			if err != nil {
+				errCh <- fmt.Errorf("get %s: %w", key, err)
+				return
+			}
+			if got != strconv.Itoa(i) {
+				errCh <- fmt.Errorf("get %s = %q, want %d", key, got, i)
+				return
+			}
+		}
+	}()
+
+	// 等待 4 个节点都分到 slot 且路由稳定。
+	waitAllNodesHaveSlots(t, seed, 4)
+	waitClusterStable(t, seed)
+	<-done
+
+	select {
+	case err := <-errCh:
+		t.Fatalf("workload failed during migration: %v", err)
+	default:
+	}
+	// 迁移完成后数据仍可读。
+	if v, err := cli.Get(ctx, fmt.Sprintf("e2e:mig:%d", rounds-1)).Result(); err != nil || v != strconv.Itoa(rounds-1) {
+		t.Fatalf("final get: %q %v", v, err)
 	}
 }
