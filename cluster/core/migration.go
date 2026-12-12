@@ -34,9 +34,14 @@ func init() {
 
 // slotsManager 负责管理当前 node 上的 slot
 type slotsManager struct {
-	mu            *sync.RWMutex
-	slots         map[uint32]*slotStatus // 记录当前node上的 slot
+	mu    *sync.RWMutex
+	slots map[uint32]*slotStatus // 记录当前node上的 slot
+	// importingTask 表示「本节点正在作为目标导入」的任务；导入结束后必须清空，
+	// 否则该节点以后永远无法再接收迁移（原实现从不清理，是个真实 bug）。
 	importingTask *raft.MigratingTask
+	// exportingTask 表示「本节点正在作为源导出」的任务。导出与导入是两回事，
+	// 必须用独立字段，否则导出会错误地占用 importingTask 并把节点卡死。
+	exportingTask *raft.MigratingTask
 }
 
 const (
@@ -186,12 +191,20 @@ func execExport(cluster *Cluster, c redis.Connection, cmdLine CmdLine) redis.Rep
 		return protocol.MakeErrReply("ERR get migrating task timeout")
 	}
 	cluster.slotsManager.mu.Lock()
-	if cluster.slotsManager.importingTask != nil {
+	if cluster.slotsManager.exportingTask != nil {
 		cluster.slotsManager.mu.Unlock()
 		return protocol.MakeErrReply("ERR another migrating task in progress")
 	}
-	cluster.slotsManager.importingTask = task
+	cluster.slotsManager.exportingTask = task
 	cluster.slotsManager.mu.Unlock()
+	// 导出阶段结束（无论成功失败）都要释放标记，否则本节点再也无法导出。
+	defer func() {
+		cluster.slotsManager.mu.Lock()
+		if cluster.slotsManager.exportingTask == task {
+			cluster.slotsManager.exportingTask = nil
+		}
+		cluster.slotsManager.mu.Unlock()
+	}()
 
 	for _, slotId := range task.Slots {
 		slotManager := cluster.slotsManager.getSlot(slotId)
@@ -307,6 +320,12 @@ func execStartMigration(cluster *Cluster, c redis.Connection, cmdLine CmdLine) r
 			if e := recover(); e != nil {
 				logger.Errorf("panic: %v", e)
 			}
+			// 导入结束（成功或失败）都要释放标记，否则该节点以后无法再接收迁移。
+			cluster.slotsManager.mu.Lock()
+			if cluster.slotsManager.importingTask == task {
+				cluster.slotsManager.importingTask = nil
+			}
+			cluster.slotsManager.mu.Unlock()
 		}()
 		cluster.doImports(task)
 	}()
