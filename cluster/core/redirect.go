@@ -53,3 +53,22 @@ func (cluster *Cluster) SlotsByNode() map[string][]uint32 {
 	})
 	return result
 }
+
+// Topology 返回集群拓扑的副本：master -> slots，slave -> master。
+// 包含「还没有分到 slot 的 master」，便于 CLUSTER NODES / 运维工具完整展示。
+func (cluster *Cluster) Topology() (map[string][]uint32, map[string]string) {
+	masters := make(map[string][]uint32)
+	slaves := make(map[string]string)
+	if cluster.raftNode == nil {
+		return masters, slaves
+	}
+	cluster.raftNode.FSM.WithReadLock(func(fsm *raft.FSM) {
+		for id := range fsm.MasterSlaves {
+			masters[id] = append([]uint32(nil), fsm.Node2Slot[id]...)
+		}
+		for id, master := range fsm.SlaveMasters {
+			slaves[id] = master
+		}
+	})
+	return masters, slaves
+}

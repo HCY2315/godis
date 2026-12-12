@@ -181,36 +181,46 @@ func clusterShardsReply(cluster *core.Cluster) redis.Reply {
 	return protocol.MakeMultiRawReply(shards)
 }
 
-// clusterNodesReply 输出简化的 CLUSTER NODES 文本。
-// 每行：<id> <ip:port>@<cport> myself,master - 0 0 <epoch> connected <slot区间>
+// clusterNodesReply 输出 Redis 风格的 CLUSTER NODES 文本。
+//
+// 每行格式：
+//
+//	<id> <ip:port>@<bus-port> <flags> <master-id|-> 0 0 1 connected [slot ranges]
+//
+// master 会带自己负责的 slot 区间；slave 的 master-id 指向其主节点。
+// 之前只输出有 slot 的 master，导致运维看不到副本，也无法直接观察故障转移结果。
 func clusterNodesReply(cluster *core.Cluster) redis.Reply {
-	byNode := cluster.SlotsByNode()
-	nodes := make([]string, 0, len(byNode))
-	for node := range byNode {
-		nodes = append(nodes, node)
+	masters, slaves := cluster.Topology()
+	self := cluster.SelfID()
+
+	masterIDs := make([]string, 0, len(masters))
+	for id := range masters {
+		masterIDs = append(masterIDs, id)
 	}
-	sort.Strings(nodes)
+	sort.Strings(masterIDs)
+	slaveIDs := make([]string, 0, len(slaves))
+	for id := range slaves {
+		slaveIDs = append(slaveIDs, id)
+	}
+	sort.Strings(slaveIDs)
 
 	var sb strings.Builder
-	for _, node := range nodes {
-		slots := byNode[node]
-		ip, portStr, err := net.SplitHostPort(node)
+	writeLine := func(id, flags, masterID string, slots []uint32) {
+		host, portStr, err := net.SplitHostPort(id)
 		if err != nil {
-			continue
+			return
 		}
 		port, _ := strconv.Atoi(portStr)
-		flags := "master"
-		if node == cluster.SelfID() {
-			flags = "myself,master"
-		}
-		sb.WriteString(node) // node id
+		sb.WriteString(id)
 		sb.WriteString(" ")
-		sb.WriteString(ip + ":" + portStr) // address
+		sb.WriteString(host + ":" + portStr)
 		sb.WriteString("@")
-		sb.WriteString(strconv.Itoa(port + 10000)) // cluster bus（占位）
+		sb.WriteString(strconv.Itoa(port + 10000))
 		sb.WriteString(" ")
 		sb.WriteString(flags)
-		sb.WriteString(" - 0 0 1 connected")
+		sb.WriteString(" ")
+		sb.WriteString(masterID)
+		sb.WriteString(" 0 0 1 connected")
 		for _, r := range mergeRanges(slots) {
 			sb.WriteString(" ")
 			if r[0] == r[1] {
@@ -220,6 +230,20 @@ func clusterNodesReply(cluster *core.Cluster) redis.Reply {
 			}
 		}
 		sb.WriteString("\n")
+	}
+	for _, id := range masterIDs {
+		flags := "master"
+		if id == self {
+			flags = "myself,master"
+		}
+		writeLine(id, flags, "-", masters[id])
+	}
+	for _, id := range slaveIDs {
+		flags := "slave"
+		if id == self {
+			flags = "myself,slave"
+		}
+		writeLine(id, flags, slaves[id], nil)
 	}
 	return protocol.MakeBulkReply([]byte(sb.String()))
 }
