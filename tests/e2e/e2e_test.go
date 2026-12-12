@@ -83,6 +83,8 @@ func allocPort(t *testing.T) int {
 type node struct {
 	addr        string
 	metricsAddr string
+	conf        string
+	port        int
 	cmd         *exec.Cmd
 	dir         string
 }
@@ -101,7 +103,14 @@ func startNode(t *testing.T, conf, dir string, port int, metricsAddr string) *no
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("start godis: %v", err)
 	}
-	n := &node{addr: fmt.Sprintf("127.0.0.1:%d", port), metricsAddr: metricsAddr, cmd: cmd, dir: dir}
+	n := &node{
+		addr:        fmt.Sprintf("127.0.0.1:%d", port),
+		metricsAddr: metricsAddr,
+		conf:        conf,
+		port:        port,
+		cmd:         cmd,
+		dir:         dir,
+	}
 	t.Cleanup(func() {
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
@@ -177,6 +186,135 @@ cluster-seed 127.0.0.1:%d
 metrics-address 127.0.0.1:%d
 `, port, dir, raftPort, raftPort, seedPort, metricsPort))
 	return startNode(t, conf, dir, port, fmt.Sprintf("127.0.0.1:%d", metricsPort))
+}
+
+// startClusterWithReplicas 启动 N 个 master + 每个 master 一个 replica。
+func startClusterWithReplicas(t *testing.T, masters int) ([]*node, []*node) {
+	t.Helper()
+	masterNodes := startCluster(t, masters)
+	seedPort := masterNodes[0].port
+	replicas := make([]*node, masters)
+	for i, m := range masterNodes {
+		dir := t.TempDir()
+		port := allocPort(t)
+		raftPort := allocPort(t)
+		metricsPort := allocPort(t)
+		conf := writeConf(t, dir, fmt.Sprintf(`
+bind 127.0.0.1
+port %d
+dir %s
+appendonly yes
+cluster-enable yes
+raft-listen-address 127.0.0.1:%d
+raft-advertise-address 127.0.0.1:%d
+cluster-redirect yes
+cluster-seed 127.0.0.1:%d
+master-in-cluster %s
+metrics-address 127.0.0.1:%d
+`, port, dir, raftPort, raftPort, seedPort, m.addr, metricsPort))
+		replicas[i] = startNode(t, conf, dir, port, fmt.Sprintf("127.0.0.1:%d", metricsPort))
+		waitReplicaConnected(t, m.addr, 1)
+	}
+	return masterNodes, replicas
+}
+
+// waitReplicaConnected 等待某个 master 报告的在线副本数达到 want。
+func waitReplicaConnected(t *testing.T, masterAddr string, want int) {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) {
+		cli := redis.NewClient(&redis.Options{Addr: masterAddr, DialTimeout: time.Second})
+		info, err := cli.Info(context.Background(), "replication").Result()
+		_ = cli.Close()
+		if err == nil && strings.Contains(info, fmt.Sprintf("connected_slaves:%d", want)) {
+			return
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	t.Fatalf("master %s did not get %d replica", masterAddr, want)
+}
+
+// waitReplicaCatchUp 等待副本的 DBSIZE 追上 master。
+func waitReplicaCatchUp(t *testing.T, masterAddr, replicaAddr string) {
+	t.Helper()
+	dbSize := func(addr string) (int64, error) {
+		cli := redis.NewClient(&redis.Options{Addr: addr, DialTimeout: time.Second})
+		defer cli.Close()
+		return cli.DBSize(context.Background()).Result()
+	}
+	deadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) {
+		m, err1 := dbSize(masterAddr)
+		r, err2 := dbSize(replicaAddr)
+		if err1 == nil && err2 == nil && m > 0 && r >= m {
+			return
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	t.Fatalf("replica %s did not catch up with %s", replicaAddr, masterAddr)
+}
+
+// nodeLineFields 返回 CLUSTER NODES 中指定地址那一行的字段。
+func nodeLineFields(text, addr string) []string {
+	for _, line := range strings.Split(text, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 3 {
+			continue
+		}
+		if strings.Split(fields[1], "@")[0] == addr {
+			return fields
+		}
+	}
+	return nil
+}
+
+// nodeHasSlots 判断 CLUSTER NODES 的一行是否带 slot 区间。
+func nodeHasSlots(fields []string) bool {
+	if len(fields) < 3 {
+		return false
+	}
+	idx := -1
+	for i, f := range fields {
+		if f == "connected" {
+			idx = i
+			break
+		}
+	}
+	return idx >= 0 && len(fields) > idx+1
+}
+
+// waitFailover 等待 victim 的副本接管它的 slot，victim 变为 slave。
+func waitFailover(t *testing.T, seed, victim, newMaster string, timeout time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		text := clusterNodesText(t, seed)
+		nm := nodeLineFields(text, newMaster)
+		old := nodeLineFields(text, victim)
+		if nm != nil && strings.Contains(nm[2], "master") && nodeHasSlots(nm) {
+			if old == nil || strings.Contains(old[2], "slave") {
+				return
+			}
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	t.Fatalf("failover did not complete: %s -> %s", victim, newMaster)
+}
+
+// waitReplicationRole 等待节点在 INFO replication 中报告指定角色。
+func waitReplicationRole(t *testing.T, addr, role string, timeout time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		cli := redis.NewClient(&redis.Options{Addr: addr, DialTimeout: time.Second})
+		info, err := cli.Info(context.Background(), "replication").Result()
+		_ = cli.Close()
+		if err == nil && strings.Contains(info, "role:"+role) {
+			return
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	t.Fatalf("node %s did not become %s", addr, role)
 }
 
 // isTransientClusterErr 判断迁移/路由抖动类错误；这些错误可以安全重试。
@@ -817,4 +955,83 @@ func TestClusterOps(t *testing.T) {
 		t.Fatalf("rebalance: %v", err)
 	}
 	waitNoMigrations(t, seed, 30*time.Second)
+}
+
+// TestClusterFailover 验证 3 主 3 从场景下：
+//   - 杀掉一个 master 后，其副本会被提升为新 master（按 repl_offset 选最新副本）；
+//   - 客户端能自动重连并读到全部数据；
+//   - 旧 master 重启后会自动降级为副本并追上数据。
+func TestClusterFailover(t *testing.T) {
+	masters, replicas := startClusterWithReplicas(t, 3)
+	seed := masters[0].addr
+	ctx := context.Background()
+
+	cli := redis.NewClusterClient(&redis.ClusterOptions{
+		Addrs:        []string{seed},
+		DialTimeout:  3 * time.Second,
+		ReadTimeout:  3 * time.Second,
+		WriteTimeout: 3 * time.Second,
+		MaxRetries:   5,
+		MaxRedirects: 20,
+	})
+	defer cli.Close()
+
+	const keyCount = 300
+	keys := make([]string, 0, keyCount)
+	for i := 0; i < keyCount; i++ {
+		key := fmt.Sprintf("e2e:fo:%d", i)
+		var err error
+		for attempt := 0; attempt < 10; attempt++ {
+			if err = cli.Set(ctx, key, i, 0).Err(); err == nil || !isTransientClusterErr(err) {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if err != nil {
+			t.Fatalf("set %s: %v", key, err)
+		}
+		keys = append(keys, key)
+	}
+	for i := range masters {
+		waitReplicaCatchUp(t, masters[i].addr, replicas[i].addr)
+	}
+
+	// 杀掉第二个 master，等待其副本接管。
+	victim := masters[1]
+	newMaster := replicas[1]
+	t.Logf("killing master %s, expect failover to %s", victim.addr, newMaster.addr)
+	if err := victim.cmd.Process.Kill(); err != nil {
+		t.Fatalf("kill victim: %v", err)
+	}
+	waitFailover(t, seed, victim.addr, newMaster.addr, 60*time.Second)
+
+	// 客户端应能读到全部数据（过程中允许短暂重试）。
+	for i, key := range keys {
+		var got string
+		var err error
+		for attempt := 0; attempt < 20; attempt++ {
+			got, err = cli.Get(ctx, key).Result()
+			if err == nil || !isTransientClusterErr(err) {
+				break
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		if err != nil || got != strconv.Itoa(i) {
+			t.Fatalf("get %s after failover: %q %v", key, got, err)
+		}
+	}
+
+	// 重启旧 master：应自动以副本身份加入并追上新 master 的数据。
+	restarted := startNode(t, victim.conf, victim.dir, victim.port, victim.metricsAddr)
+	waitPing(t, restarted.addr)
+	waitReplicationRole(t, restarted.addr, "slave", 30*time.Second)
+	waitReplicaCatchUp(t, newMaster.addr, restarted.addr)
+
+	// 新 master 继续可写，重启后的副本继续复制。
+	if err := cli.Set(ctx, "e2e:fo:after", "ok", 0).Err(); err != nil {
+		t.Fatalf("write after failover: %v", err)
+	}
+	if v, err := cli.Get(ctx, "e2e:fo:after").Result(); err != nil || v != "ok" {
+		t.Fatalf("read after failover: %q %v", v, err)
+	}
 }
