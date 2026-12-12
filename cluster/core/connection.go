@@ -111,15 +111,24 @@ func (factory *defaultClientFactory) BorrowPeerClient(peerAddr string) (peerClie
 	} else {
 		connectionPool = raw.(*pool.Pool)
 	}
-	raw, err := connectionPool.Get()
-	if err != nil {
-		return nil, err
+	// 连接池里可能残留「节点宕机时未及时清理」的死连接：
+	// 借出后若发现客户端已关闭，必须销毁并重新创建，否则会一直拿到死连接，
+	// 表现为故障节点恢复后仍持续报 "client closed"。
+	for attempt := 0; attempt < 2; attempt++ {
+		raw, err := connectionPool.Get()
+		if err != nil {
+			return nil, err
+		}
+		conn, ok := raw.(*client.Client)
+		if !ok {
+			return nil, errors.New("connection pool make wrong type")
+		}
+		if !conn.IsClosed() {
+			return conn, nil
+		}
+		connectionPool.Discard(conn)
 	}
-	conn, ok := raw.(*client.Client)
-	if !ok {
-		return nil, errors.New("connection pool make wrong type")
-	}
-	return conn, nil
+	return nil, errors.New("connection pool contains only closed clients")
 }
 
 func (cluster *Cluster) BorrowLeaderClient() (peerClient, error) {

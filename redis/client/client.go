@@ -170,6 +170,12 @@ func (client *Client) handleWrite() {
 }
 
 // Send sends a request to redis server
+// IsClosed 报告客户端是否已关闭（主动关闭或重连失败）。
+// 连接池在借出连接后用它剔除“宕机节点留下的死连接”。
+func (client *Client) IsClosed() bool {
+	return atomic.LoadInt32(&client.status) != running
+}
+
 func (client *Client) Send(args [][]byte) redis.Reply {
 	if atomic.LoadInt32(&client.status) != running {
 		return protocol.MakeErrReply("client closed")

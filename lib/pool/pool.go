@@ -91,6 +91,16 @@ func (pool *Pool) Get() (interface{}, error) {
 	}
 }
 
+// Discard 销毁一个已经不可用的对象，而不是把它放回空闲队列。
+// 典型场景：集群节点宕机后，池里缓存的 TCP 连接已经失效；
+// 若继续 Put 回去，下一次借出的仍然是死连接。
+func (pool *Pool) Discard(x interface{}) {
+	pool.mu.Lock()
+	pool.activeCount--
+	pool.mu.Unlock()
+	pool.finalizer(x)
+}
+
 func (pool *Pool) Put(x interface{}) {
 	pool.mu.Lock()
 
