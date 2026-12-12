@@ -331,6 +331,21 @@ func clusterInfoField(t *testing.T, addr, field string) string {
 	return ""
 }
 
+func waitNoMigrations(t *testing.T, addr string, timeout time.Duration) {
+	t.Helper()
+	cli := redis.NewClient(&redis.Options{Addr: addr, DialTimeout: time.Second})
+	defer cli.Close()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		text, err := cli.Do(context.Background(), "CLUSTER", "MIGRATIONS").Text()
+		if err == nil && strings.Contains(text, "no migrating tasks") {
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Fatalf("migrations did not finish in %v", timeout)
+}
+
 func waitClusterKnownNodes(t *testing.T, addr string, want int, timeout time.Duration) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
@@ -744,6 +759,7 @@ func TestClusterOps(t *testing.T) {
 	if err := admin.Do(ctx, "CLUSTER", "REBALANCE").Err(); err != nil {
 		t.Fatalf("rebalance: %v", err)
 	}
+	waitNoMigrations(t, seed, 30*time.Second)
 
 	// 写入数据，随后下线第 4 个节点，验证数据不丢。
 	cli := redis.NewClusterClient(&redis.ClusterOptions{
