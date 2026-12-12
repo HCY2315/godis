@@ -114,6 +114,9 @@ func doTcc(cluster *core.Cluster, c redis.Connection, tx *TccTx) (map[string]red
 		result[node] = reply
 	}
 
+	// 所有参与者都确认后立即删除决定；失败也不影响正确性，
+	// leader 的恢复协程会在后续轮次补上。
+	_ = cluster.FinishTccDecision(txId)
 	return result, nil
 }
 

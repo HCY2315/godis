@@ -3,6 +3,8 @@
 package commands
 
 import (
+	"sort"
+
 	"github.com/hdt3213/godis/cluster/core"
 	"github.com/hdt3213/godis/interface/redis"
 	"github.com/hdt3213/godis/lib/utils"
@@ -69,15 +71,32 @@ func execRename(cluster *core.Cluster, c redis.Connection, cmdLine CmdLine) redi
 		return targetPrepareResp
 	}
 
-	// commit
+	// 两个节点都 prepare 成功：先把提交决定写入 Raft（提交点）。
+	decision := &core.TccDecision{
+		ID:           txID,
+		Commit:       true,
+		Participants: []string{srcNode, targetNode},
+		Cmds: map[string][][]byte{
+			srcNode:    utils.ToCmdLine("RenameFrom", src),
+			targetNode: utils.ToCmdLine3("RenameTo", []byte(target), srcPrepareResult.Args[0], srcPrepareResult.Args[1]),
+		},
+	}
+	if err := cluster.ProposeTccDecision(decision); err != nil {
+		requestRollback(cluster, c, txID, routeMap)
+		return protocol.MakeErrReply("persist tcc decision failed: " + err.Error())
+	}
+
+	// commit（固定顺序；决定已持久化，失败交给恢复协程而不是回滚）
+	nodes := []string{srcNode, targetNode}
+	sort.Strings(nodes)
 	commitCmd := utils.ToCmdLine("commit", txID)
-	for node := range routeMap {
+	for _, node := range nodes {
 		reply := cluster.Relay(node, c, commitCmd)
 		if err := protocol.Try2ErrorReply(reply); err != nil {
-			requestRollback(cluster, c, txID, routeMap)
-			return protocol.MakeErrReply("commit failed: " + err.Error())
+			return protocol.MakeErrReply("commit pending, will be retried: " + err.Error())
 		}
 	}
+	_ = cluster.FinishTccDecision(txID)
 	return protocol.MakeOkReply()
 }
 
@@ -124,15 +143,32 @@ func execRenameNx(cluster *core.Cluster, c redis.Connection, cmdLine CmdLine) re
 		return res
 	}
 
-	// commit
+	// 两个节点都 prepare 成功：先把提交决定写入 Raft（提交点）。
+	decision := &core.TccDecision{
+		ID:           txID,
+		Commit:       true,
+		Participants: []string{srcNode, targetNode},
+		Cmds: map[string][][]byte{
+			srcNode:    utils.ToCmdLine("RenameFrom", src),
+			targetNode: utils.ToCmdLine3("RenameNxTo", []byte(target), srcPrepareResult.Args[0], srcPrepareResult.Args[1]),
+		},
+	}
+	if err := cluster.ProposeTccDecision(decision); err != nil {
+		requestRollback(cluster, c, txID, routeMap)
+		return protocol.MakeErrReply("persist tcc decision failed: " + err.Error())
+	}
+
+	// commit（固定顺序；决定已持久化，失败交给恢复协程而不是回滚）
+	nodes := []string{srcNode, targetNode}
+	sort.Strings(nodes)
 	commitCmd := utils.ToCmdLine("commit", txID)
-	for node := range routeMap {
+	for _, node := range nodes {
 		reply := cluster.Relay(node, c, commitCmd)
 		if err := protocol.Try2ErrorReply(reply); err != nil {
-			requestRollback(cluster, c, txID, routeMap)
-			return protocol.MakeErrReply("commit failed: " + err.Error())
+			return protocol.MakeErrReply("commit pending, will be retried: " + err.Error())
 		}
 	}
+	_ = cluster.FinishTccDecision(txID)
 	return protocol.MakeIntReply(1)
 }
 
