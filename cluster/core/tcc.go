@@ -9,6 +9,7 @@ package core
 import (
 	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -39,6 +40,7 @@ const tccLockTimeout = 5 * time.Second
 const (
 	tccProposeCommand = "cluster.tcc.propose"
 	tccFinishCommand  = "cluster.tcc.finish"
+	tccStatsCommand   = "cluster.tcc.stats"
 )
 
 // 恢复策略：
@@ -87,6 +89,7 @@ func init() {
 	RegisterCmd("rollback", execRollback)
 	RegisterCmd(tccProposeCommand, execTccPropose)
 	RegisterCmd(tccFinishCommand, execTccFinish)
+	RegisterCmd(tccStatsCommand, execTccStats)
 }
 
 // execPrepare executes prepare command
@@ -507,4 +510,38 @@ var prepareFuncs = make(map[string]CmdFunc)
 func RegisterPrepareFunc(name string, fn CmdFunc) {
 	name = strings.ToLower(name)
 	prepareFuncs[name] = fn
+}
+
+// execTccStats 返回尚未完成的 TCC 决定，供运维/演练确认恢复是否完成。
+// 输出格式：pending:<n>\n<txId>:<commit|abort>:<ageSeconds>\n...
+func execTccStats(cluster *Cluster, c redis.Connection, cmdLine CmdLine) redis.Reply {
+	if cluster.raftNode == nil {
+		return protocol.MakeBulkReply([]byte("raft_disabled"))
+	}
+	decisions := cluster.raftNode.FSM.ListTccDecisions()
+	var sb strings.Builder
+	sb.WriteString("pending:")
+	sb.WriteString(strconv.Itoa(len(decisions)))
+	sb.WriteString("\n")
+	now := time.Now()
+	for _, d := range decisions {
+		if d == nil {
+			continue
+		}
+		mode := "abort"
+		if d.Commit {
+			mode = "commit"
+		}
+		age := int64(0)
+		if d.CreatedAt != 0 {
+			age = int64(now.Sub(time.Unix(0, d.CreatedAt)) / time.Second)
+		}
+		sb.WriteString(d.ID)
+		sb.WriteString(":")
+		sb.WriteString(mode)
+		sb.WriteString(":")
+		sb.WriteString(strconv.FormatInt(age, 10))
+		sb.WriteString("\n")
+	}
+	return protocol.MakeBulkReply([]byte(sb.String()))
 }
