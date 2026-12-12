@@ -247,8 +247,8 @@ cluster.tcc.stats
 
 | 操作 | 改造前 | 改造后 |
 |---|---|---|
-| MSET（跨 slot） | ~26,500 QPS | **~12,000–13,500 QPS** |
-| MGET（跨 slot） | ~26,800 QPS | **~15,500 QPS** |
+| MSET（跨 slot） | ~26,500 QPS | **~10,000–13,500 QPS** |
+| MGET（跨 slot） | ~26,800 QPS | **~13,000–15,500 QPS** |
 
 p99 仍在 6–8ms，err=0；单 key 命令（SET/GET 等）完全不受影响（~96k QPS）。
 
