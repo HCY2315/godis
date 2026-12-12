@@ -116,4 +116,7 @@ var (
 	ClusterMigratingTasks = Default.Gauge(
 		"godis_cluster_migrating_tasks",
 		"Number of slot migration tasks in progress.")
+	ClusterDraining = Default.Gauge(
+		"godis_cluster_draining",
+		"1 if a manual decommission is in progress.")
 )

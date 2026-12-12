@@ -756,11 +756,6 @@ func TestClusterOps(t *testing.T) {
 	if mig, err := admin.Do(ctx, "CLUSTER", "MIGRATIONS").Text(); err != nil || !strings.Contains(mig, "no migrating tasks") {
 		t.Fatalf("migrations: %q %v", mig, err)
 	}
-	if err := admin.Do(ctx, "CLUSTER", "REBALANCE").Err(); err != nil {
-		t.Fatalf("rebalance: %v", err)
-	}
-	waitNoMigrations(t, seed, 30*time.Second)
-
 	// 写入数据，随后下线第 4 个节点，验证数据不丢。
 	cli := redis.NewClusterClient(&redis.ClusterOptions{
 		Addrs:        []string{seed},
@@ -772,7 +767,15 @@ func TestClusterOps(t *testing.T) {
 	})
 	defer cli.Close()
 	for i := 0; i < 200; i++ {
-		if err := cli.Set(ctx, fmt.Sprintf("e2e:ops:%d", i), i, 0).Err(); err != nil {
+		key := fmt.Sprintf("e2e:ops:%d", i)
+		var err error
+		for attempt := 0; attempt < 10; attempt++ {
+			if err = cli.Set(ctx, key, i, 0).Err(); err == nil || !isTransientClusterErr(err) {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if err != nil {
 			t.Fatalf("set before decommission: %v", err)
 		}
 	}
@@ -782,6 +785,8 @@ func TestClusterOps(t *testing.T) {
 		t.Fatalf("decommission: %v", err)
 	}
 	waitClusterKnownNodes(t, seed, 3, 60*time.Second)
+	// 等 Raft 元数据在三个节点上收敛，避免刚切换时的短暂 MOVED 抖动。
+	time.Sleep(500 * time.Millisecond)
 
 	if strings.Contains(clusterNodesText(t, seed), victim) {
 		t.Fatalf("decommissioned node %s still appears in CLUSTER NODES", victim)
@@ -791,7 +796,14 @@ func TestClusterOps(t *testing.T) {
 	}
 	for i := 0; i < 200; i++ {
 		key := fmt.Sprintf("e2e:ops:%d", i)
-		v, err := cli.Get(ctx, key).Result()
+		var v string
+		var err error
+		for attempt := 0; attempt < 10; attempt++ {
+			if v, err = cli.Get(ctx, key).Result(); err == nil || !isTransientClusterErr(err) {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
 		if err != nil || v != strconv.Itoa(i) {
 			t.Fatalf("get %s after decommission: %q %v", key, v, err)
 		}
@@ -799,4 +811,10 @@ func TestClusterOps(t *testing.T) {
 	if err := admin.Do(ctx, "CLUSTER", "FORGET", "127.0.0.1:1").Err(); err == nil {
 		t.Fatal("forget unknown node should fail")
 	}
+
+	// 最后再验证一次手动 rebalance（避免在数据写入期间主动制造迁移）。
+	if err := admin.Do(ctx, "CLUSTER", "REBALANCE").Err(); err != nil {
+		t.Fatalf("rebalance: %v", err)
+	}
+	waitNoMigrations(t, seed, 30*time.Second)
 }

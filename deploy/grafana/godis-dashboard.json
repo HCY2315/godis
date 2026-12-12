@@ -756,7 +756,7 @@
     {
       "id": 14,
       "type": "timeseries",
-      "title": "Migrating tasks",
+      "title": "Migrations & decommission",
       "description": "进行中的 slot 迁移任务数。",
       "datasource": {
         "type": "prometheus",
@@ -794,6 +794,15 @@
         {
           "expr": "sum(godis_cluster_migrating_tasks{instance=~\"$instance\"})",
           "legendFormat": "tasks",
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          }
+        },
+        {
+          "expr": "max(godis_cluster_draining{instance=~\"$instance\"})",
+          "legendFormat": "decommissioning",
           "refId": "A",
           "datasource": {
             "type": "prometheus",

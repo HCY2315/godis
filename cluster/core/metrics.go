@@ -2,6 +2,8 @@
 package core
 
 import (
+	"sync/atomic"
+
 	"github.com/hdt3213/godis/cluster/raft"
 	"github.com/hdt3213/godis/lib/metrics"
 )
@@ -30,4 +32,9 @@ func (cluster *Cluster) updateClusterMetrics() {
 	})
 	metrics.ClusterTccPending.Set(int64(pending))
 	metrics.ClusterMigratingTasks.Set(int64(migrating))
+	if atomic.LoadInt32(&cluster.draining) == 1 {
+		metrics.ClusterDraining.Set(1)
+	} else {
+		metrics.ClusterDraining.Set(0)
+	}
 }

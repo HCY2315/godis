@@ -217,9 +217,12 @@ panels = [
     ),
     timeseries(
         14,
-        "Migrating tasks",
+        "Migrations & decommission",
         12, 32, 12, 8,
-        [target(f"sum(godis_cluster_migrating_tasks{{{INSTANCE}}})", "tasks")],
+        [
+            target(f"sum(godis_cluster_migrating_tasks{{{INSTANCE}}})", "tasks"),
+            target(f"max(godis_cluster_draining{{{INSTANCE}}})", "decommissioning"),
+        ],
         desc="进行中的 slot 迁移任务数。",
     ),
     timeseries(
