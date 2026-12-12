@@ -113,6 +113,7 @@ MSET (10 keys): 88417.33 requests per second, p50=3.687 msec
 - **压测指南**：[docs/benchmark.md](./docs/benchmark.md) —— 单机、集群代理/直连、多机扩展性
 - **内存与淘汰**：[docs/maxmemory.md](./docs/maxmemory.md) —— 淘汰策略、近似 LRU、指标与边界
 - **端到端兼容性**：[tests/e2e](./tests/e2e/README.md) —— 用官方 go-redis 验证单机与 3 节点集群
+- **集群运维**：[docs/cluster-ops.md](./docs/cluster-ops.md) —— 状态、迁移进度、rebalance、下线/移除节点
 - **与 Redis 的差异**：[docs/vs-redis.md](./docs/vs-redis.md) —— 哪些兼容、哪些**不兼容**
 
 ![Godis 架构图](./docs/architecture.svg)

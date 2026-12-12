@@ -787,3 +787,26 @@ Raft 状态机里找回真实命令补做。详见 [reliability.md](./reliabilit
 
 集群状态（raft leader、TCC pending、迁移任务、MOVED/CROSSSLOT、写屏障拒绝）
 都可以通过 Prometheus 指标监控，见 [monitoring.md](./monitoring.md)。
+
+---
+
+## 17. 集群运维命令
+
+新增了可观察、可干预的运维入口：
+
+| 命令 | 作用 |
+|---|---|
+| `CLUSTER INFO` | slot 覆盖、节点数、迁移任务、TCC pending |
+| `CLUSTER MIGRATIONS` | 当前迁移任务与进度 |
+| `CLUSTER REBALANCE` | 立即触发一轮 rebalance |
+| `CLUSTER DECOMMISSION <node>` | 迁移走该节点全部 slot，然后移出元数据/Raft |
+| `CLUSTER FORGET <node>` | 移除没有 slot/副本的节点 |
+
+安全规则：
+
+- 所有写操作只在 Raft leader 执行，其它节点自动转发；
+- `DECOMMISSION` 要求节点没有副本，slot 按每批 512 个迁移；
+- `FORGET` 拒绝有 slot、有副本、当前节点、最后一个 voter；
+- 迁移期间自动 rebalance 暂停（`godis_cluster_draining=1`）。
+
+完整操作手册见 [cluster-ops.md](./cluster-ops.md)。

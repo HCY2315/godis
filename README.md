@@ -122,6 +122,7 @@ MSET (10 keys): 88417.33 requests per second, p50=3.687 msec
 - **Benchmarking**: [docs/benchmark.md](./docs/benchmark.md) — single-node, clustered (proxy/direct) and multi-host tests
 - **maxmemory & eviction**: [docs/maxmemory.md](./docs/maxmemory.md) — policies, approximate LRU, metrics, limits
 - **E2E compatibility**: [tests/e2e](./tests/e2e/README.md) — official go-redis client against standalone & 3-node cluster
+- **Cluster operations**: [docs/cluster-ops.md](./docs/cluster-ops.md) — info, migrations, rebalance, decommission, forget
 - **Godis vs Redis**: [docs/vs-redis.md](./docs/vs-redis.md) — what is compatible and what is **not**
 
 ![Godis Architecture](./docs/architecture.svg)

@@ -20,7 +20,7 @@ CI 配置在 `.github/workflows/ci.yml`，push / PR 时自动执行 `./scripts/c
 | vet | `go vet ./...` | 静态检查 |
 | unit tests | `go test ./...` | 全部单测；依赖本机 6379 的用例自动 skip |
 | race tests | `go test -race ...` | 只跑自研核心包（gnet 第三方库自身有竞态） |
-| go-redis e2e | `scripts/e2e.sh` | 官方客户端跑单机 + 3 节点集群（MOVED/pipeline/hashtag） |
+| go-redis e2e | `scripts/e2e.sh` | 官方客户端跑单机/集群、迁移 ASK、运维命令与数据完整性 |
 | AOF drill | `scripts/aof-crash-drill.sh` | kill -9 + AOF 重放 |
 | chaos drills | `scripts/chaos-drills.sh` | 副本假死 / AOF 截断 / 重写中崩溃 |
 
