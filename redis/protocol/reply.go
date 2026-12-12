@@ -192,9 +192,16 @@ func MakeErrReply(status string) *StandardErrReply {
 	}
 }
 
-// IsErrorReply returns true if the given protocol is error
+// IsErrorReply returns true if the given protocol is error.
+//
+// 注意：不能直接 reply.ToBytes()[0] —— NoReply 等实现的 ToBytes() 为空，
+// 直接取下标会 panic。指标埋点/通用判断都会调用它，必须容错。
 func IsErrorReply(reply redis.Reply) bool {
-	return reply.ToBytes()[0] == '-'
+	if reply == nil {
+		return false
+	}
+	b := reply.ToBytes()
+	return len(b) > 0 && b[0] == '-'
 }
 
 func Try2ErrorReply(reply redis.Reply) error {
