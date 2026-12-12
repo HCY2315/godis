@@ -4,7 +4,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/hdt3213/godis/config"
 	"github.com/hdt3213/godis/lib/utils"
 	"github.com/hdt3213/godis/redis/connection"
 	"github.com/hdt3213/godis/redis/protocol/asserts"
@@ -89,15 +88,10 @@ func TestHasEnoughReplicas(t *testing.T) {
 // TestMinReplicasToWriteRejectsWrites 验证写约束发生在执行前：
 // 健康副本不足时写命令返回 NOREPLICAS，且不会真正写入数据。
 func TestMinReplicasToWriteRejectsWrites(t *testing.T) {
-	oldProps := config.Properties
-	defer func() { config.Properties = oldProps }()
-	config.Properties = &config.ServerProperties{
-		MinReplicasToWrite: 1,
-		MinReplicasMaxLag:  10,
-	}
-
 	server := mockServer()
 	server.role = masterRole
+	server.minReplicasToWrite = 1
+	server.minReplicasMaxLag = 10
 	conn := connection.NewConn(nil)
 
 	reply := server.Exec(conn, utils.ToCmdLine("set", "k", "v"))
@@ -110,7 +104,7 @@ func TestMinReplicasToWriteRejectsWrites(t *testing.T) {
 	// 补一个健康副本后，写约束应放行（这里只验证判定函数）。
 	slave := &slaveClient{lastAckTime: time.Now()}
 	server.masterStatus.onlineSlaves[slave] = struct{}{}
-	if !server.HasEnoughReplicas(config.Properties.MinReplicasToWrite, config.Properties.MinReplicasMaxLag) {
+	if !server.HasEnoughReplicas(server.minReplicasToWrite, server.minReplicasMaxLag) {
 		t.Fatal("expected writes to be allowed with one healthy replica")
 	}
 }

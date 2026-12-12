@@ -48,6 +48,11 @@ type Server struct {
 	closeChan chan struct{}
 	// memoryOverLimit 为 1 表示当前内存已超过 maxmemory，应拒绝写命令（原子访问）
 	memoryOverLimit int32
+
+	// 写同步约束（构造时从配置读入，热路径不再访问全局 config）：
+	// minReplicasToWrite <= 0 表示关闭；minReplicasMaxLag 为 0 表示不检查 ACK 延迟。
+	minReplicasToWrite int
+	minReplicasMaxLag  int
 }
 
 func fileExists(filename string) bool {
@@ -125,6 +130,10 @@ func NewStandaloneServer() *Server {
 	server.initMasterStatus()
 	server.startReplCron()
 	server.role = masterRole // The initialization process does not require atomicity
+	// 写同步约束在启动时固化：避免每条写命令都去读全局配置，
+	// 也避免运行期配置指针被替换造成数据竞争。
+	server.minReplicasToWrite = config.Properties.MinReplicasToWrite
+	server.minReplicasMaxLag = config.Properties.MinReplicasMaxLag
 
 	// 内存保护：配置了 maxmemory 才启动采样协程（noeviction：超限后拒绝写）
 	server.closeChan = make(chan struct{})
@@ -212,9 +221,9 @@ func (server *Server) Exec(c redis.Connection, cmdLine [][]byte) (result redis.R
 	// Redis 的语义是返回 NOREPLICAS 错误，由业务决定重试或降级。
 	// 注意：只约束「真正改数据」的命令（IsDataWriteCommand），
 	// 否则会误伤 INFO/REPLCONF，导致副本无法 ACK、约束永远无法满足（死锁）。
-	if role == masterRole && config.Properties.MinReplicasToWrite > 0 &&
+	if role == masterRole && server.minReplicasToWrite > 0 &&
 		IsDataWriteCommand(cmdName) &&
-		!server.HasEnoughReplicas(config.Properties.MinReplicasToWrite, config.Properties.MinReplicasMaxLag) {
+		!server.HasEnoughReplicas(server.minReplicasToWrite, server.minReplicasMaxLag) {
 		return protocol.MakeErrReply("NOREPLICAS Not enough good replicas to write.")
 	}
 
@@ -406,12 +415,12 @@ func (server *Server) GetExpiration(dbIndex int, key string) *time.Time {
 func (server *Server) ExecMulti(conn redis.Connection, watching map[string]uint32, cmdLines []CmdLine) redis.Reply {
 	// 事务内命令绕过了 Server.Exec 的单命令检查，这里补一次写约束：
 	// 只要事务里包含写命令，就要求当前健康副本数达标。
-	if atomic.LoadInt32(&server.role) == masterRole && config.Properties.MinReplicasToWrite > 0 {
+	if atomic.LoadInt32(&server.role) == masterRole && server.minReplicasToWrite > 0 {
 		for _, cmdLine := range cmdLines {
 			if len(cmdLine) == 0 || !IsDataWriteCommand(string(cmdLine[0])) {
 				continue
 			}
-			if !server.HasEnoughReplicas(config.Properties.MinReplicasToWrite, config.Properties.MinReplicasMaxLag) {
+			if !server.HasEnoughReplicas(server.minReplicasToWrite, server.minReplicasMaxLag) {
 				return protocol.MakeErrReply("NOREPLICAS Not enough good replicas to write.")
 			}
 			break

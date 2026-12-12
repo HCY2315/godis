@@ -13,7 +13,6 @@ import (
 	stdatomic "sync/atomic"
 	"time"
 
-	"github.com/hdt3213/godis/config"
 	"github.com/hdt3213/godis/interface/redis"
 	"github.com/hdt3213/godis/lib/logger"
 	"github.com/hdt3213/godis/lib/sync/atomic"
@@ -767,7 +766,7 @@ func (server *Server) ReplicationInfo() []byte {
 		sb.WriteString(fmt.Sprintf("master_repl_offset:%d\r\n", offset))
 		server.masterStatus.mu.RUnlock()
 	}
-	sb.WriteString(fmt.Sprintf("min_replicas_to_write:%d\r\n", config.Properties.MinReplicasToWrite))
-	sb.WriteString(fmt.Sprintf("min_replicas_max_lag:%d\r\n", config.Properties.MinReplicasMaxLag))
+	sb.WriteString(fmt.Sprintf("min_replicas_to_write:%d\r\n", server.minReplicasToWrite))
+	sb.WriteString(fmt.Sprintf("min_replicas_max_lag:%d\r\n", server.minReplicasMaxLag))
 	return []byte(sb.String())
 }
