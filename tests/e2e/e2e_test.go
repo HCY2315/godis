@@ -310,10 +310,18 @@ func waitFailover(t *testing.T, seed, victim, newMaster string, timeout time.Dur
 		if err != nil {
 			continue
 		}
-		if len(data) > 4000 {
-			data = data[len(data)-4000:]
+		lines := strings.Split(string(data), "\n")
+		var interesting []string
+		for _, line := range lines {
+			if strings.Contains(line, "failover") || strings.Contains(line, "heartbeat") ||
+				strings.Contains(line, "leader") || strings.Contains(line, "ERROR") {
+				interesting = append(interesting, line)
+			}
 		}
-		t.Logf("--- %s log tail ---\n%s", n.addr, string(data))
+		if len(interesting) > 60 {
+			interesting = interesting[len(interesting)-60:]
+		}
+		t.Logf("--- %s interesting log ---\n%s", n.addr, strings.Join(interesting, "\n"))
 	}
 	t.Fatalf("failover did not complete: %s -> %s", victim, newMaster)
 }
@@ -1012,6 +1020,7 @@ func TestClusterFailover(t *testing.T) {
 	for i := range masters {
 		waitReplicaCatchUp(t, masters[i].addr, replicas[i].addr)
 	}
+	t.Logf("initial topology:\n%s", clusterNodesText(t, seed))
 
 	// 杀掉第二个 master，等待其副本接管。
 	victim := masters[1]
