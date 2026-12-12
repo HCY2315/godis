@@ -65,6 +65,11 @@ type Connection struct {
 
 	// selectedDB —— 当前选中的库（SELECT 命令修改）。
 	selectedDB int
+
+	// asking —— ASKING 标记：客户端在迁移窗口内被 ASK 到目标节点后，
+	// 下一条命令需要允许在「尚未拥有该 slot」的节点上执行。
+	// 只对下一条命令生效，由命令处理结束时清除。
+	asking bool
 }
 
 // connPool —— 命名含义：连接对象池。
@@ -126,6 +131,7 @@ func NewConn(conn net.Conn) *Connection {
 	c.watching = nil
 	c.txErrors = nil
 	c.selectedDB = 0
+	c.asking = false
 	return c
 }
 
@@ -215,6 +221,27 @@ func (c *Connection) GetChannels() []string {
 }
 
 // SetPassword stores password for authentication
+// SetAsking 标记连接：下一条命令允许在导入中的 slot 上执行。
+func (c *Connection) SetAsking() {
+	c.mu.Lock()
+	c.asking = true
+	c.mu.Unlock()
+}
+
+// IsAsking 返回连接是否带 ASKING 标记。
+func (c *Connection) IsAsking() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.asking
+}
+
+// ClearAsking 清除 ASKING 标记（每条命令执行后调用）。
+func (c *Connection) ClearAsking() {
+	c.mu.Lock()
+	c.asking = false
+	c.mu.Unlock()
+}
+
 func (c *Connection) SetPassword(password string) {
 	c.password = password
 }

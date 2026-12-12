@@ -48,6 +48,13 @@ type Connection interface {
 	GetDBIndex() int
 	SelectDB(int)
 
+	// —— Cluster ASK/ASKING ——
+	// SetAsking/IsAsking/ClearAsking 用于 slot 迁移窗口：
+	// 客户端收到 ASK 后先发 ASKING，下一条命令允许在目标节点（尚未拥有 slot）执行。
+	SetAsking()
+	IsAsking() bool
+	ClearAsking()
+
 	// —— 主从角色 ——
 	// 标记这条连接的对端是 slave/master
 	SetSlave()

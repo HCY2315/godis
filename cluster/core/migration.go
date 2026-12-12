@@ -42,18 +42,32 @@ type slotsManager struct {
 	// exportingTask 表示「本节点正在作为源导出」的任务。导出与导入是两回事，
 	// 必须用独立字段，否则导出会错误地占用 importingTask 并把节点卡死。
 	exportingTask *raft.MigratingTask
+	// importReady 记录「目标节点已完成某个 slot 的全量+脏数据导入」。
+	// 只有 ready 之后才允许执行 ASKING 过来的命令，否则可能读到旧值。
+	importReady map[uint32]bool
 }
 
 const (
 	slotStateHosting = iota
 	slotStateImporting
 	slotStateExporting
+	// slotStateAsking：源节点已完成脏数据补传，进入「所有请求都 ASK 到目标」的阶段。
+	// 此阶段源节点不再读写该 slot，避免与目标节点的 ASK 写入产生双写。
+	slotStateAsking
 )
 
 type slotStatus struct {
 	mu    *sync.RWMutex
 	state int
 	keys  *set.Set // 记录当前 slot 上的 key
+	// routeMu 是「迁移切换屏障」：
+	//   - 命令路径执行前持读锁；
+	//   - 迁移进入 ASK 阶段时持写锁，等待在途命令结束、补传脏数据后再切换。
+	// 这样保证切换后不会再有一条写命令落到旧节点。
+	routeMu sync.RWMutex
+
+	// askTarget：进入 slotStateAsking 后，客户端应被重定向到的目标节点。
+	askTarget string
 
 	exportSnapshot *set.Set // 开始传输时拷贝 slot 中的 key, 避免并发
 	dirtyKeys      *set.Set // 传输开始后被修改的key, 在传输结束阶段需要重传一遍
@@ -61,8 +75,9 @@ type slotStatus struct {
 
 func newSlotsManager() *slotsManager {
 	return &slotsManager{
-		mu:    &sync.RWMutex{},
-		slots: map[uint32]*slotStatus{},
+		mu:          &sync.RWMutex{},
+		slots:       map[uint32]*slotStatus{},
+		importReady: map[uint32]bool{},
 	}
 }
 
@@ -103,8 +118,78 @@ func (sm *slotStatus) startExporting() protocol.ErrorReply {
 
 func (sm *slotStatus) finishExportingWithinLock() {
 	sm.state = slotStateHosting
+	sm.askTarget = ""
 	sm.dirtyKeys = nil
 	sm.exportSnapshot = nil
+}
+
+// startAskingWithinLock：源节点脏数据已补传完成，切换到 ASK 阶段。
+func (sm *slotStatus) startAskingWithinLock(target string) {
+	sm.state = slotStateAsking
+	sm.askTarget = target
+	sm.dirtyKeys = nil
+	sm.exportSnapshot = nil
+}
+
+// askingTarget 返回 ASK 阶段的目标节点；不在 ASK 阶段则返回 false。
+func (sm *slotStatus) askingTarget() (string, bool) {
+	sm.mu.RLock()
+	defer sm.mu.RUnlock()
+	if sm.state != slotStateAsking || sm.askTarget == "" {
+		return "", false
+	}
+	return sm.askTarget, true
+}
+
+func (ssm *slotsManager) askingTarget(slot uint32) (string, bool) {
+	ssm.mu.RLock()
+	sm := ssm.slots[slot]
+	ssm.mu.RUnlock()
+	if sm == nil {
+		return "", false
+	}
+	return sm.askingTarget()
+}
+
+// initImportReady：开始一个新导入任务时，先把所有 slot 标记为未就绪。
+func (ssm *slotsManager) initImportReady(task *raft.MigratingTask) {
+	ssm.mu.Lock()
+	defer ssm.mu.Unlock()
+	for _, slot := range task.Slots {
+		ssm.importReady[slot] = false
+	}
+}
+
+// markImportReady：目标节点收到全量 + 脏数据后的 OK，标记 slot 可以接受 ASKING 命令。
+func (ssm *slotsManager) markImportReady(task *raft.MigratingTask) {
+	ssm.mu.Lock()
+	defer ssm.mu.Unlock()
+	if ssm.importingTask != task {
+		return
+	}
+	for _, slot := range task.Slots {
+		ssm.importReady[slot] = true
+	}
+}
+
+func (ssm *slotsManager) isImportReady(slot uint32) bool {
+	ssm.mu.RLock()
+	defer ssm.mu.RUnlock()
+	return ssm.importReady[slot]
+}
+
+func (ssm *slotsManager) isImportingSlot(slot uint32) bool {
+	ssm.mu.RLock()
+	defer ssm.mu.RUnlock()
+	if ssm.importingTask == nil {
+		return false
+	}
+	for _, s := range ssm.importingTask.Slots {
+		if s == slot {
+			return true
+		}
+	}
+	return false
 }
 
 func (cluster *Cluster) dropSlot(index uint32) {
@@ -242,23 +327,31 @@ func execFinishExport(cluster *Cluster, c redis.Connection, cmdLine CmdLine) red
 	}
 	logger.Infof("finishing migration task %s, got task info", taskId)
 
-	// transport dirty keys within lock, lock will be released while migration done
+	// 屏障 + 脏数据补传 + 进入 ASK 阶段。
+	//
+	// 锁顺序必须是 routeMu -> slot.mu（命令路径也是先 routeMu.RLock 再读 slot 状态），
+	// 否则会与命令路径形成 ABBA 死锁。
 	var lockedSlots []uint32
 	defer func() {
 		for i := len(lockedSlots) - 1; i >= 0; i-- {
 			slotId := lockedSlots[i]
 			slotManager := cluster.slotsManager.getSlot(slotId)
+			// 先释放 slot.mu，再释放 routeMu（与加锁顺序相反）。
 			slotManager.mu.Unlock()
+			slotManager.routeMu.Unlock()
 		}
 	}()
 	for _, slotId := range task.Slots {
 		slotManager := cluster.slotsManager.getSlot(slotId)
+		slotManager.routeMu.Lock()
 		slotManager.mu.Lock()
 		lockedSlots = append(lockedSlots, slotId)
 		cluster.dumpDataThroughConnection(c, slotManager.dirtyKeys)
-		slotManager.finishExportingWithinLock()
+		// 脏数据已补传，切换为 ASK 阶段：此后源节点不再读写该 slot，
+		// 所有请求（直连模式）都会被 ASK 到目标节点。
+		slotManager.startAskingWithinLock(task.TargetNode)
 	}
-	logger.Infof("finishing migration task %s, dirty keys transported", taskId)
+	logger.Infof("finishing migration task %s, dirty keys transported, entering ASK state", taskId)
 
 	// propose migrate finish
 	leaderConn, err := cluster.BorrowLeaderClient()
@@ -267,13 +360,20 @@ func execFinishExport(cluster *Cluster, c redis.Connection, cmdLine CmdLine) red
 	}
 	defer cluster.connections.ReturnPeerClient(leaderConn)
 	reply := leaderConn.Send(utils.ToCmdLine(migrationChangeRouteCommand, taskId))
+	routeChanged := false
 	switch reply := reply.(type) {
 	case *protocol.StatusReply, *protocol.OkReply:
-		return protocol.MakeOkReply()
+		routeChanged = true
 	case *protocol.StandardErrReply:
 		logger.Infof("migration done command failed: %v", reply.Error())
 	default:
 		logger.Infof("finish migration request unknown response %s", string(reply.ToBytes()))
+	}
+	if !routeChanged {
+		// 路由没有切换成功：绝不能 drop 源节点数据，否则会直接丢数据。
+		// 保持 ASK 阶段（目标已有全量数据），等待后续重试/人工介入。
+		logger.Errorf("finish migration task %s failed: route change unsuccessful, source data kept", taskId)
+		return protocol.MakeErrReply("ERR change route failed")
 	}
 	logger.Infof("finishing migration task %s, route changed", taskId)
 
@@ -318,6 +418,7 @@ func execStartMigration(cluster *Cluster, c redis.Connection, cmdLine CmdLine) r
 	}
 	cluster.slotsManager.importingTask = task
 	cluster.slotsManager.mu.Unlock()
+	cluster.slotsManager.initImportReady(task)
 	logger.Infof("received importing task %s,  %d slots to import", task.ID, len(task.Slots))
 	go func() {
 		defer func() {
@@ -407,5 +508,7 @@ recvLoop2:
 		}
 	}
 
+	// 脏数据已全部应用：标记 slot ready，允许接受 ASKING 过来的命令。
+	cluster.slotsManager.markImportReady(task)
 	return nil
 }
