@@ -390,6 +390,11 @@ func execTccPropose(cluster *Cluster, c redis.Connection, cmdLine CmdLine) redis
 	if decision.ID == "" {
 		return protocol.MakeErrReply("ERR tcc decision id is required")
 	}
+	// CreatedAt 用于恢复协程判断"是否给前台提交留了足够时间"。
+	// 由 leader 在写入前统一赋值，保证所有节点看到同一个时间。
+	if decision.CreatedAt == 0 {
+		decision.CreatedAt = time.Now().UnixNano()
+	}
 	if _, err := cluster.raftNode.Propose(&raft.LogEntry{
 		Event:       raft.EventTccDecision,
 		TccDecision: decision,
@@ -463,8 +468,14 @@ func (cluster *Cluster) doTccRecovery() {
 		if decision == nil || decision.ID == "" {
 			continue
 		}
-		age := time.Since(time.Unix(0, decision.CreatedAt))
-		if decision.CreatedAt == 0 || age < tccRecoveryDelay {
+		// 理论上 CreatedAt 一定被赋值；这里做防御：旧日志/外部注入可能为 0，
+		// 若直接跳过会导致决定永远无法恢复。
+		createdAt := decision.CreatedAt
+		if createdAt == 0 {
+			createdAt = time.Now().UnixNano()
+		}
+		age := time.Since(time.Unix(0, createdAt))
+		if age < tccRecoveryDelay {
 			// 给前台正常 commit 留出时间。
 			continue
 		}

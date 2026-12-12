@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"io"
 	"sync"
+	"time"
 
 	"github.com/hashicorp/raft"
 )
@@ -151,6 +152,10 @@ func (fsm *FSM) Apply(log *raft.Log) interface{} {
 		fsm.addNode(task.NodeId, task.Master)
 	} else if entry.Event == EventTccDecision {
 		if entry.TccDecision != nil {
+			if entry.TccDecision.CreatedAt == 0 {
+				// 兼容旧日志/外部注入：没有创建时间时补一个，否则恢复协程会一直跳过。
+				entry.TccDecision.CreatedAt = time.Now().UnixNano()
+			}
 			if fsm.TccDecisions == nil {
 				fsm.TccDecisions = make(map[string]*TccDecision)
 			}
