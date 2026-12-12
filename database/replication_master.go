@@ -60,12 +60,16 @@ const (
 
 // slaveClient —— 命名含义：一个从节点客户端（主节点侧保存的状态）。
 type slaveClient struct {
-	conn         redis.Connection // 与 slave 的连接
-	state        uint8            // 状态机（见 slaveStateXxx）
-	offset       int64            // 从节点最近一次 ACK 确认到的偏移量（真实进度）
-	sentOffset   int64            // 主节点已经「发送」到的偏移量（不代表对方已确认）
-	lastAckTime  time.Time        // 最近一次 REPLCONF ACK 时间（用于心跳/超时）
-	announceIp   string           // slave 对外宣告的地址（NAT）
+	conn redis.Connection // 与 slave 的连接
+	// sendMu 串行化「向该副本写复制流」。
+	// AOF 回调与 masterCron 都可能触发 masterSendUpdatesToSlave，
+	// 若不加锁，两条 goroutine 可能按相同起点重复发送 backlog，造成副本数据错乱。
+	sendMu       sync.Mutex
+	state        uint8     // 状态机（见 slaveStateXxx）
+	offset       int64     // 从节点最近一次 ACK 确认到的偏移量（真实进度）
+	sentOffset   int64     // 主节点已经「发送」到的偏移量（不代表对方已确认）
+	lastAckTime  time.Time // 最近一次 REPLCONF ACK 时间（用于心跳/超时）
+	announceIp   string    // slave 对外宣告的地址（NAT）
 	announcePort int
 	capacity     uint8 // 能力位（slaveCapacityXxx）
 }
@@ -303,27 +307,33 @@ func (server *Server) masterSendUpdatesToSlave() error {
 	}
 	server.masterStatus.mu.RUnlock()
 	for slave := range onlineSlaves {
+		slave.sendMu.Lock()
 		// 注意：这里必须用「已发送位置」sentOffset 计算差量。
 		// 如果把 slave.offset（ACK 进度）当成发送位置，在从节点 ACK 较慢时
 		// 会重复发送同一段 backlog；更糟的是会让人误以为从节点已确认。
+		if slave.sentOffset >= currentOffset {
+			// 另一个 goroutine 已经发完了这段数据。
+			slave.sendMu.Unlock()
+			continue
+		}
 		slaveBeginOffset := slave.sentOffset - beginOffset
 		if slaveBeginOffset < 0 {
 			slaveBeginOffset = 0
 		}
 		_, err := slave.conn.Write(backlog[slaveBeginOffset:])
+		if err == nil {
+			slave.sentOffset = currentOffset
+			// 立即 Flush：否则命令会滞留在带缓冲的输出里，
+			// 直到该连接下一次处理完 ACK 才被写出，造成最高 1s 的复制延迟。
+			if f, ok := slave.conn.(interface{ Flush() error }); ok {
+				err = f.Flush()
+			}
+		}
+		slave.sendMu.Unlock()
 		if err != nil {
 			logger.Errorf("send updates backlog to slave failed: %v", err)
 			server.removeSlave(slave)
 			continue
-		}
-		slave.sentOffset = currentOffset
-		// 立即 Flush：否则命令会滞留在带缓冲的输出里，
-		// 直到该连接下一次处理完 ACK 才被写出，造成最高 1s 的复制延迟。
-		if f, ok := slave.conn.(interface{ Flush() error }); ok {
-			if err := f.Flush(); err != nil {
-				logger.Errorf("flush replication stream to slave failed: %v", err)
-				server.removeSlave(slave)
-			}
 		}
 	}
 	return nil
@@ -639,6 +649,9 @@ func (server *Server) requestAckFromSlaves() {
 	server.masterStatus.mu.RLock()
 	conns := make([]redis.Connection, 0, len(server.masterStatus.onlineSlaves))
 	for slave := range server.masterStatus.onlineSlaves {
+		if slave.conn == nil {
+			continue
+		}
 		conns = append(conns, slave.conn)
 	}
 	server.masterStatus.mu.RUnlock()
