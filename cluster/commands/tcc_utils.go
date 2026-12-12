@@ -34,12 +34,18 @@ func redirectIfNeeded(cluster *core.Cluster, routeMap RouteMap, keys []string) r
 	if !cluster.RedirectEnabled() {
 		return nil
 	}
-	if len(routeMap) > 1 {
-		return cluster.CrossSlotReply()
+	// Redis Cluster 的 CROSSSLOT 判定基于「slot 是否相同」，而不是「是否同一节点」。
+	// 两个不同 slot 完全可能由同一个节点负责；此时直接执行会破坏客户端的语义预期
+	// （标准客户端认为跨 slot 多键一定失败）。
+	firstSlot := cluster.GetSlot(keys[0])
+	for _, key := range keys[1:] {
+		if cluster.GetSlot(key) != firstSlot {
+			return cluster.CrossSlotReply()
+		}
 	}
 	for node := range routeMap {
 		if node != cluster.SelfID() {
-			return cluster.MovedReply(cluster.GetSlot(keys[0]))
+			return cluster.MovedReply(firstSlot)
 		}
 	}
 	return nil

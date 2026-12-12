@@ -41,13 +41,17 @@ func execRename(cluster *core.Cluster, c redis.Connection, cmdLine CmdLine) redi
 	srcNode := cluster.PickNode(srcSlot)
 	targetSlot := cluster.GetSlot(target)
 	targetNode := cluster.PickNode(targetSlot)
-	if srcNode == targetNode {
-		cmdLine[0] = []byte("rename")
-		return cluster.Relay(srcNode, c, cmdLine)
-	}
 	routeMap := RouteMap{
 		srcNode:    {src},
 		targetNode: {target},
+	}
+	// 直连模式下，跨 slot 的 RENAME 与 Redis 一致返回 CROSSSLOT。
+	if r := redirectIfNeeded(cluster, routeMap, []string{src, target}); r != nil {
+		return r
+	}
+	if srcNode == targetNode {
+		cmdLine[0] = []byte("rename")
+		return cluster.Relay(srcNode, c, cmdLine)
 	}
 
 	txID := utils.RandString(10)
@@ -114,13 +118,16 @@ func execRenameNx(cluster *core.Cluster, c redis.Connection, cmdLine CmdLine) re
 	srcNode := cluster.PickNode(srcSlot)
 	targetSlot := cluster.GetSlot(target)
 	targetNode := cluster.PickNode(targetSlot)
-	if srcNode == targetNode {
-		cmdLine[0] = []byte("rename")
-		return cluster.Relay(srcNode, c, cmdLine)
-	}
 	routeMap := RouteMap{
 		srcNode:    {src},
 		targetNode: {target},
+	}
+	if r := redirectIfNeeded(cluster, routeMap, []string{src, target}); r != nil {
+		return r
+	}
+	if srcNode == targetNode {
+		cmdLine[0] = []byte("rename")
+		return cluster.Relay(srcNode, c, cmdLine)
 	}
 
 	txID := utils.RandString(10)

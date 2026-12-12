@@ -40,3 +40,19 @@ func TestMsetNx(t *testing.T) {
 	res = node1.Exec(c, utils.ToCmdLine("get", "3"))
 	asserts.AssertNullBulk(t, res)
 }
+
+// TestCrossSlotSameNode 验证直连模式下 CROSSSLOT 按「slot」而不是「节点」判断：
+// 两个 key 由同一节点负责但 slot 不同时，也必须返回 CROSSSLOT（与 Redis 一致）。
+func TestCrossSlotSameNode(t *testing.T) {
+	nodes := core.MakeTestCluster([]string{"1"})
+	node := nodes["1"]
+	node.EnableRedirect()
+	c := connection.NewFakeConn()
+
+	res := execMSet(node, c, utils.ToCmdLine("mset", "1", "a", "2", "b"))
+	asserts.AssertErrReply(t, res, "CROSSSLOT Keys in request don't hash to the same slot")
+
+	// 使用 hashtag 让 key 落在同一 slot：应成功。
+	res = execMSet(node, c, utils.ToCmdLine("mset", "{t}:a", "1", "{t}:b", "2"))
+	asserts.AssertStatusReply(t, res, "OK")
+}

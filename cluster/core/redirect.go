@@ -26,9 +26,14 @@ func (cluster *Cluster) CrossSlotReply() *protocol.StandardErrReply {
 	return protocol.MakeErrReply("CROSSSLOT Keys in request don't hash to the same slot")
 }
 
-// RedirectEnabled 返回是否启用了客户端直连（MOVED）模式。
+// RedirectEnabled 返回是否启用了客户端直连（MOVED/ASK）模式。
 func (cluster *Cluster) RedirectEnabled() bool {
 	return cluster.redirect
+}
+
+// EnableRedirect 打开客户端直连模式（供测试/动态配置使用）。
+func (cluster *Cluster) EnableRedirect() {
+	cluster.redirect = true
 }
 
 // SlotsByNode 返回 node -> 该节点负责的 slot 列表（已排序的副本）。
