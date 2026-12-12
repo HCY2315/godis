@@ -3,7 +3,9 @@ package e2e
 import (
 	"context"
 	"fmt"
+	"io"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -79,12 +81,13 @@ func allocPort(t *testing.T) int {
 }
 
 type node struct {
-	addr string
-	cmd  *exec.Cmd
-	dir  string
+	addr        string
+	metricsAddr string
+	cmd         *exec.Cmd
+	dir         string
 }
 
-func startNode(t *testing.T, conf, dir string, port int) *node {
+func startNode(t *testing.T, conf, dir string, port int, metricsAddr string) *node {
 	t.Helper()
 	logFile, err := os.Create(filepath.Join(dir, "server.log"))
 	if err != nil {
@@ -98,7 +101,7 @@ func startNode(t *testing.T, conf, dir string, port int) *node {
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("start godis: %v", err)
 	}
-	n := &node{addr: fmt.Sprintf("127.0.0.1:%d", port), cmd: cmd, dir: dir}
+	n := &node{addr: fmt.Sprintf("127.0.0.1:%d", port), metricsAddr: metricsAddr, cmd: cmd, dir: dir}
 	t.Cleanup(func() {
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
@@ -143,7 +146,7 @@ dir %s
 appendonly no
 maxclients 1000
 `, port, dir))
-	return startNode(t, conf, dir, port)
+	return startNode(t, conf, dir, port, "")
 }
 
 // startJoinNode 启动一个加入已有集群的新节点（用于触发 rebalance/迁移）。
@@ -160,6 +163,7 @@ func startJoinNode(t *testing.T, seedAddr string) *node {
 	dir := t.TempDir()
 	port := allocPort(t)
 	raftPort := allocPort(t)
+	metricsPort := allocPort(t)
 	conf := writeConf(t, dir, fmt.Sprintf(`
 bind 127.0.0.1
 port %d
@@ -170,8 +174,9 @@ raft-listen-address 127.0.0.1:%d
 raft-advertise-address 127.0.0.1:%d
 cluster-redirect yes
 cluster-seed 127.0.0.1:%d
-`, port, dir, raftPort, raftPort, seedPort))
-	return startNode(t, conf, dir, port)
+metrics-address 127.0.0.1:%d
+`, port, dir, raftPort, raftPort, seedPort, metricsPort))
+	return startNode(t, conf, dir, port, fmt.Sprintf("127.0.0.1:%d", metricsPort))
 }
 
 // isTransientClusterErr 判断迁移/路由抖动类错误；这些错误可以安全重试。
@@ -188,13 +193,14 @@ func isTransientClusterErr(err error) bool {
 func startCluster(t *testing.T, size int) []*node {
 	t.Helper()
 	type spec struct {
-		port, raftPort int
-		dir, conf      string
+		port, raftPort, metricsPort int
+		dir, conf                   string
 	}
 	specs := make([]spec, size)
 	for i := 0; i < size; i++ {
 		specs[i].port = allocPort(t)
 		specs[i].raftPort = allocPort(t)
+		specs[i].metricsPort = allocPort(t)
 		specs[i].dir = t.TempDir()
 	}
 	seed := specs[0].port
@@ -214,13 +220,15 @@ cluster-enable yes
 raft-listen-address 127.0.0.1:%d
 raft-advertise-address 127.0.0.1:%d
 cluster-redirect yes
+metrics-address 127.0.0.1:%d
 %s
-`, specs[i].port, specs[i].dir, specs[i].raftPort, specs[i].raftPort, extra))
+`, specs[i].port, specs[i].dir, specs[i].raftPort, specs[i].raftPort, specs[i].metricsPort, extra))
 	}
 
 	nodes := make([]*node, 0, size)
 	for i := range specs {
-		nodes = append(nodes, startNode(t, specs[i].conf, specs[i].dir, specs[i].port))
+		nodes = append(nodes, startNode(t, specs[i].conf, specs[i].dir, specs[i].port,
+			fmt.Sprintf("127.0.0.1:%d", specs[i].metricsPort)))
 		if i == 0 {
 			waitSlotCoverage(t, nodes[0].addr, 16384)
 		}
@@ -574,6 +582,29 @@ func TestClusterHashtagPipeline(t *testing.T) {
 	}
 }
 
+// scrapeCounter 读取某个节点的 /metrics 中的计数器（不存在返回 0）。
+func scrapeCounter(t *testing.T, metricsAddr, name string) int64 {
+	t.Helper()
+	resp, err := http.Get("http://" + metricsAddr + "/metrics")
+	if err != nil {
+		return 0
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return 0
+	}
+	for _, line := range strings.Split(string(body), "\n") {
+		if strings.HasPrefix(line, name+" ") {
+			v, err := strconv.ParseInt(strings.TrimSpace(strings.TrimPrefix(line, name)), 10, 64)
+			if err == nil {
+				return v
+			}
+		}
+	}
+	return 0
+}
+
 // TestClusterAskDuringMigration 在集群扩容（3 -> 4 节点）触发 slot 迁移时持续读写，
 // 验证客户端能正确处理 ASK/ASKING 与迁移窗口，不出现未处理错误。
 func TestClusterAskDuringMigration(t *testing.T) {
@@ -594,7 +625,8 @@ func TestClusterAskDuringMigration(t *testing.T) {
 	}
 
 	// 启动第 4 个节点，触发 rebalance（slot 迁移）。
-	startJoinNode(t, seed)
+	joinNode := startJoinNode(t, seed)
+	allNodes := append(nodes, joinNode)
 
 	const rounds = 20000
 	errCh := make(chan error, 1)
@@ -647,4 +679,13 @@ func TestClusterAskDuringMigration(t *testing.T) {
 	if v, err := cli.Get(ctx, fmt.Sprintf("e2e:mig:%d", rounds-1)).Result(); err != nil || v != strconv.Itoa(rounds-1) {
 		t.Fatalf("final get: %q %v", v, err)
 	}
+
+	// 记录 ASK/TRYAGAIN 次数，确认迁移窗口确实走了重定向路径。
+	// （不断言一定 >0：迁移很快时可能没有请求落在窗口内。）
+	var asks, tryAgains int64
+	for _, n := range allNodes {
+		asks += scrapeCounter(t, n.metricsAddr, "godis_cluster_ask_total")
+		tryAgains += scrapeCounter(t, n.metricsAddr, "godis_cluster_tryagain_total")
+	}
+	t.Logf("migration exercised ASK=%d TRYAGAIN=%d", asks, tryAgains)
 }
