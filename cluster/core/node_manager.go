@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"math"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/hdt3213/godis/cluster/raft"
@@ -127,6 +128,10 @@ func newRebalanceManager() *rebalanceManager {
 }
 
 func (cluster *Cluster) doRebalance() {
+	// 人工下线（DECOMMISSION）优先：期间不做自动 rebalance，避免任务互相抢占。
+	if atomic.LoadInt32(&cluster.draining) == 1 {
+		return
+	}
 	cluster.rebalanceManger.mu.Lock()
 	defer cluster.rebalanceManger.mu.Unlock()
 
@@ -237,7 +242,28 @@ func (cluster *Cluster) makeRebalancePlan() ([]*raft.MigratingTask, error) {
 			migratings = append(migratings, task)
 		}
 	})
-	return migratings, nil
+	// 单个任务可能包含几千个 slot（例如 3→4 节点扩容一次要搬 5460 个）。
+	// 拆成小块，缩短 ASK 屏障持锁时间，并让进度/失败影响面更可控。
+	var chunked []*raft.MigratingTask
+	for _, task := range migratings {
+		for start := 0; start < len(task.Slots); start += maxSlotsPerMigration {
+			end := start + maxSlotsPerMigration
+			if end > len(task.Slots) {
+				end = len(task.Slots)
+			}
+			id := task.ID
+			if start > 0 {
+				id = utils.RandString(20)
+			}
+			chunked = append(chunked, &raft.MigratingTask{
+				ID:         id,
+				SrcNode:    task.SrcNode,
+				TargetNode: task.TargetNode,
+				Slots:      append([]uint32(nil), task.Slots[start:end]...),
+			})
+		}
+	}
+	return chunked, nil
 }
 
 func (cluster *Cluster) waitCommitted(peer string, logIndex uint64) error {

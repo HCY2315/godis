@@ -60,6 +60,9 @@ type Cluster struct {
 	fencingTimeout time.Duration
 	// redirect 为 true 时，跨 slot 请求返回 -MOVED 而不是代理转发。
 	redirect bool
+	// draining 为 1 表示正在执行人工下线（DECOMMISSION），
+	// 期间暂停自动 rebalance，避免自动计划与人工迁移互相抢占。
+	draining int32
 
 	// 慢日志
 	slogLogger *dbimpl.SlowLogger
