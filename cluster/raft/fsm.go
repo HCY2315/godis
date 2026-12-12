@@ -71,6 +71,12 @@ type JoinTask struct {
 	Master string
 }
 
+// LeaveTask 表示一个节点被移出集群（DECOMMISSION/FORGET）。
+// 调用方必须先确保它不再拥有 slot、也没有副本，避免数据丢失。
+type LeaveTask struct {
+	NodeId string
+}
+
 // TccDecision 是一次跨节点 TCC 事务的最终决定。
 //
 // 只持久化"提交"决定：
@@ -96,6 +102,8 @@ const (
 	EventTccDecision
 	// EventTccFinish：事务已完成（所有参与者确认），删除决定，避免无限增长。
 	EventTccFinish
+	// EventLeave：节点被移出集群，清理其元数据。
+	EventLeave
 )
 
 // LogEntry is an entry in raft log, stores a change of cluster
@@ -108,6 +116,7 @@ type LogEntry struct {
 	TccDecision   *TccDecision `json:"TccDecision,omitempty"`
 	TccTxID       string       `json:"TccTxID,omitempty"`  // 兼容单条删除
 	TccTxIDs      []string     `json:"TccTxIDs,omitempty"` // 批量删除
+	LeaveTask     *LeaveTask   `json:"LeaveTask,omitempty"`
 }
 
 // Apply —— 用途：raft 日志被多数节点提交后回调，按事件类型更新集群元数据。
@@ -161,6 +170,10 @@ func (fsm *FSM) Apply(log *raft.Log) interface{} {
 				fsm.TccDecisions = make(map[string]*TccDecision)
 			}
 			fsm.TccDecisions[entry.TccDecision.ID] = entry.TccDecision
+		}
+	} else if entry.Event == EventLeave {
+		if entry.LeaveTask != nil {
+			fsm.removeNode(entry.LeaveTask.NodeId)
 		}
 	} else if entry.Event == EventTccFinish {
 		if entry.TccTxID != "" {

@@ -135,3 +135,38 @@ func (fsm *FSM) ListTccDecisions() []*TccDecision {
 	}
 	return out
 }
+
+// removeNode 从 FSM 中彻底移除一个节点。
+// 前提：该节点已经没有 slot、也没有副本（由集群运维命令保证）。
+func (fsm *FSM) removeNode(id string) {
+	delete(fsm.Node2Slot, id)
+	for slot, owner := range fsm.Slot2Node {
+		if owner == id {
+			delete(fsm.Slot2Node, slot)
+		}
+	}
+	if ms, ok := fsm.MasterSlaves[id]; ok {
+		for _, slave := range ms.Slaves {
+			delete(fsm.SlaveMasters, slave)
+		}
+		delete(fsm.MasterSlaves, id)
+	}
+	if masterID, ok := fsm.SlaveMasters[id]; ok {
+		if ms := fsm.MasterSlaves[masterID]; ms != nil {
+			slaves := ms.Slaves[:0]
+			for _, slave := range ms.Slaves {
+				if slave != id {
+					slaves = append(slaves, slave)
+				}
+			}
+			ms.Slaves = slaves
+		}
+		delete(fsm.SlaveMasters, id)
+	}
+	// 清理指向该节点的迁移/故障转移任务，避免悬挂。
+	for taskID, task := range fsm.Migratings {
+		if task.SrcNode == id || task.TargetNode == id {
+			delete(fsm.Migratings, taskID)
+		}
+	}
+}

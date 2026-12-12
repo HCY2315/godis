@@ -235,3 +235,13 @@ func (node *Node) SetOnFailover(fn func(newMaster string)) {
 	node.watcher.currentMaster = node.FSM.GetMaster(node.Self())
 	node.watcher.onFailover = fn
 }
+
+// NumServers 返回当前 raft 配置中的 voter 数量。
+// 用于拒绝「移除最后一个 voter」这类危险操作。
+func (node *Node) NumServers() int {
+	future := node.inner.GetConfiguration()
+	if err := future.Error(); err != nil {
+		return 0
+	}
+	return len(future.Configuration().Servers)
+}
