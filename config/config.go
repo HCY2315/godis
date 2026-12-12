@@ -70,6 +70,10 @@ type ServerProperties struct {
 	// 开启后：节点若超过该时长没能联系上 raft leader，就认为可能已被隔离（脑裂），
 	// 自动降级为只读，拒绝写命令，避免旧主继续接受写入造成数据分叉。
 	ClusterFencingTimeout int `cfg:"cluster-fencing-timeout"`
+	// ClusterRedirect 为 true 时，集群对「不属于本节点的 slot」返回 -MOVED，
+	// 由客户端按重定向直连目标节点（接近 Redis Cluster 的行为）；
+	// 为 false 时保持原有的「服务端代理转发」模式。
+	ClusterRedirect bool `cfg:"cluster-redirect"`
 }
 
 var configFilePath string

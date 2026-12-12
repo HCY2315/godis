@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"errors"
 	"strconv"
+	"strings"
 
 	"github.com/hdt3213/godis/interface/redis"
 )
@@ -204,7 +205,10 @@ func Try2ErrorReply(reply redis.Reply) error {
 	if str[0] != '-' {
 		return nil
 	}
-	return errors.New(str[1:])
+	// 去掉开头的 '-' 和结尾的 CRLF。
+	// 否则调用方若再包一层 MakeErrReply，就会写出 "-msg\r\n\r\n"，
+	// 多出的空行会让客户端解析错位（实测导致集群 MSET 压测断连）。
+	return errors.New(strings.TrimSuffix(str[1:], "\r\n"))
 }
 
 // ToBytes marshal redis.Reply

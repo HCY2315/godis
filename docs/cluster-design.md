@@ -494,6 +494,11 @@ $ go run reploffset 127.0.0.1:7401 127.0.0.1:7402
 | 17 | `boltdb/bolt v1.3.1` 在 `-race` 下 checkptr 崩溃 | 无法做竞态检测 | 升级 `raft-boltdb/v2` + `bbolt` |
 | 18 | rebalance 一次向同一目标节点并发发起多个迁移 | 目标节点只允许一个导入，其余报 `another migrating task in progress` | 每轮只触发一个任务，并检查 FSM 中是否有进行中的迁移 |
 | 19 | `importingTask` 被 `execExport` 误用且**从不清理** | 节点成功迁移一次后，永久拒绝后续导出/导入（第 3 个节点永远分不到 slot） | 新增 `exportingTask` 字段；导出/导入结束后 `defer` 清空 |
+| 20 | `client.Close()` 非幂等，重连失败与上层关闭并发调用 | `panic: close of closed channel` → **整个节点进程崩溃** | `sync.Once` + 状态检查 + heartbeat 退出通道 |
+| 21 | TCC 按 Go map 随机顺序向各节点 `prepare` 加锁 | 两笔并发事务加锁顺序相反 → 分布式死锁，请求永久挂起 | `prepare`/`commit`/`rollback` 统一按排序后的节点顺序执行 |
+| 22 | `Try2ErrorReply` 把错误回复尾部的 `\r\n` 当成消息内容 | 上层再包装后写出 `-msg\r\n\r\n`，多出的空行让客户端**协议错位/断连** | 去掉开头 `-` 和结尾 CRLF |
+| 23 | TCC 事务 prepare 后若协调者崩溃/网络异常，锁无人释放 | 节点被"僵尸事务"永久锁死，后续命令全部挂起 | 增加 30s 超时看门狗，自动解锁并清理事务 |
+| 24 | TCC `prepare` 用阻塞式 `RWLocks` 加锁 | 遇到长事务/僵尸事务时无限等待，压测表现为请求挂死 | 新增 `TryRWLocks`（TryLock + 失败回滚），TCC 改为 5s 限时重试 |
 
 ### 13.2 故障转移压测（3 节点）
 
@@ -616,5 +621,116 @@ $ go run reploffset 127.0.0.1:7401 127.0.0.1:7402
 - `maxmemory` 基于 `HeapAlloc`，RSS 可能远高于配置值；
 - 压测客户端与服务端同机，会互相争抢 CPU，绝对数值仅供横向对比。
 
+### 14.8 集群转发优化：连接池
+
+原配置：
+
+```go
+var connectionPoolConfig = pool.Config{
+    MaxIdle:   1,
+    MaxActive: 16,
+}
+```
+
+问题：
+
+- `MaxActive=16`：并发转发超过 16 个就要**阻塞排队**等连接；
+- `MaxIdle=1`：突发结束后大部分连接被销毁，下次重新建 TCP（churn）。
+
+调整为 `MaxIdle=64 / MaxActive=256` 后（c=50，从 node1 打，P=32）：
+
+| 操作 | 优化前 | 优化后 | 提升 |
+|---|---|---|---|
+| SET | 40,437 | **80,706** | +100% |
+| GET | 48,120 | **100,643** | +109% |
+| HSET | 43,315 | 95,467 | +120% |
+| SADD | 49,814 | 108,749 | +118% |
+| ZADD | 50,954 | 100,509 | +97% |
+| LPUSH | 50,878 | 96,293 | +89% |
+
+P=1 场景提升更明显：
+
+| 操作 | 优化前 | 优化后 |
+|---|---|---|
+| SET | 12,290 | **44,518**（3.6x） |
+| GET | 15,233 | **48,566**（3.2x） |
+
+3 节点并行（各打自己，SET P=32）：
+
+```
+优化前合计 ≈ 43,170 QPS
+优化后合计 ≈ 88,732 QPS   （2x）
+```
+
+仍然低于单机（20 万+），因为「服务端代理」模型下每条跨节点命令都多一次同步往返。
+要进一步接近单机，需要客户端按 slot 直连（MOVED）或把转发批量化。
 
 
+
+
+
+---
+
+## 15. 客户端直连模式（MOVED 重定向）
+
+默认模式是「服务端代理转发」：客户端连任意节点，节点内部转发到正确节点。
+这种方式对客户端透明，但每条跨节点命令多一次同步往返，吞吐只有单机的 1/4~1/3。
+
+为此增加了**可选**的客户端直连模式（类似 Redis Cluster 的 MOVED 行为）：
+
+```ini
+# 默认 no（保持代理模式）；yes 时返回 -MOVED 由客户端重定向
+cluster-redirect yes
+```
+
+### 15.1 行为
+
+| 场景 | 返回 |
+|---|---|
+| key 属于本节点 | 正常执行 |
+| key 属于其它节点 | `-MOVED <slot> <目标地址>` |
+| 多键命令、key 在同一 slot 但属其它节点 | `-MOVED <slot> <目标地址>` |
+| 多键命令、key 跨多个 slot | `-CROSSSLOT Keys in request don't hash to the same slot` |
+| 未开启直连 | 与之前一致：内部 `Relay` 转发 |
+
+### 15.2 集群自省命令
+
+| 命令 | 作用 |
+|---|---|
+| `CLUSTER KEYSLOT <key>` | 返回 key 所属 slot |
+| `CLUSTER SLOTS` | 返回 slot 区间 → 节点（集群客户端用它建路由表） |
+| `CLUSTER NODES` | 返回节点列表与负责的 slot 区间 |
+| `CLUSTER INFO` | 返回集群状态 |
+
+示例：
+
+```bash
+$ CLUSTER NODES
+127.0.0.1:7401 ... myself,master ... connected 682-1023
+127.0.0.1:7402 ... master ... connected 170-511
+127.0.0.1:7403 ... master ... connected 0-169 512-681
+
+$ SET a v
+-MOVED 579 127.0.0.1:7403     # 客户端改连 7403 重试
+$ MSET m1 v1 m2 v2
+-CROSSSLOT Keys in request don't hash to the same slot
+$ MSET {t}:a v1 {t}:b v2      # hashtag 让 key 同 slot
+-MOVED 680 127.0.0.1:7403
+```
+
+### 15.3 实测（同机 3 节点，共享 20 核）
+
+| 模式 | SET | GET |
+|---|---|---|
+| 代理转发（P=1, c=50） | 44,518 | 48,566 |
+| **按 slot 直连（c=50）** | **70,704** | — |
+| **按 slot 直连（c=150）** | **106,139** | **126,864** |
+
+直连约比代理快 **1.6~2 倍**，并省掉一次服务端转发。
+
+### 15.4 注意
+
+- 直连模式要求客户端**支持 MOVED**（redis-cli -c、go-redis ClusterClient 等）；
+  普通单机客户端会直接看到 `-MOVED` 错误，因此**默认关闭**。
+- 仍然推荐用 hashtag 把相关 key 放到同一 slot：既避免 CROSSSLOT，也避免跨节点事务。
+- 迁移期间 slot 归属仍以 Raft 中的当前 owner 为准，客户端可能收到一次 MOVED 后重试成功。

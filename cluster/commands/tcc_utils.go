@@ -26,6 +26,25 @@ func getRouteMap(cluster *core.Cluster, keys []string) RouteMap {
 	return m
 }
 
+// redirectIfNeeded 在「客户端直连」模式下判断是否需要重定向：
+//   - key 分布在不同 slot → CROSSSLOT；
+//   - 都在同一 slot 但不属于本节点 → MOVED；
+//   - 属于本节点或未开启直连 → 返回 nil，继续本地/代理执行。
+func redirectIfNeeded(cluster *core.Cluster, routeMap RouteMap, keys []string) redis.Reply {
+	if !cluster.RedirectEnabled() {
+		return nil
+	}
+	if len(routeMap) > 1 {
+		return cluster.CrossSlotReply()
+	}
+	for node := range routeMap {
+		if node != cluster.SelfID() {
+			return cluster.MovedReply(cluster.GetSlot(keys[0]))
+		}
+	}
+	return nil
+}
+
 type TccTx struct {
 	rawCmdLine CmdLine
 	routeMap   RouteMap

@@ -105,9 +105,11 @@ func DefaultFunc(cluster *Cluster, c redis.Connection, args [][]byte) redis.Repl
 	slotId := cluster.GetSlot(key)
 	peer := cluster.PickNode(slotId)
 	if peer == cluster.SelfID() {
-		// to self db
-		//return cluster.db.Exec(c, cmdLine)
 		return cluster.db.Exec(c, args)
+	}
+	if cluster.redirect {
+		// 客户端直连模式：告诉客户端该 key 属于哪个节点，由它自己去连
+		return cluster.MovedReply(slotId)
 	}
 	return cluster.Relay(peer, c, args)
 }

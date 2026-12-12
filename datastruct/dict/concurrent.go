@@ -443,6 +443,43 @@ func (dict *ConcurrentDict) RWLocks(writeKeys []string, readKeys []string) {
 	}
 }
 
+// TryRWLocks 尝试一次性获取 writeKeys/readKeys 涉及的所有分片锁。
+// 与 RWLocks 不同：任一锁被占用时不会阻塞，而是释放已获取的锁并返回 false，
+// 供调用方实现「带超时的加锁」（如 TCC prepare 限时等待，避免永久阻塞）。
+func (dict *ConcurrentDict) TryRWLocks(writeKeys []string, readKeys []string) bool {
+	keys := append(writeKeys, readKeys...)
+	indices := dict.toLockIndices(keys, false)
+	writeIndexSet := make(map[uint32]struct{}, len(writeKeys))
+	for _, wKey := range writeKeys {
+		writeIndexSet[dict.spread(wKey)] = struct{}{}
+	}
+	acquired := make([]uint32, 0, len(indices))
+	for _, index := range indices {
+		_, w := writeIndexSet[index]
+		mu := &dict.table[index].mutex
+		var ok bool
+		if w {
+			ok = mu.TryLock()
+		} else {
+			ok = mu.TryRLock()
+		}
+		if !ok {
+			// 逆序释放已获取的锁，避免死锁/泄漏
+			for i := len(acquired) - 1; i >= 0; i-- {
+				idx := acquired[i]
+				if _, ww := writeIndexSet[idx]; ww {
+					dict.table[idx].mutex.Unlock()
+				} else {
+					dict.table[idx].mutex.RUnlock()
+				}
+			}
+			return false
+		}
+		acquired = append(acquired, index)
+	}
+	return true
+}
+
 // RWUnLocks unlocks write keys and read keys together. allow duplicate keys
 func (dict *ConcurrentDict) RWUnLocks(writeKeys []string, readKeys []string) {
 	keys := append(writeKeys, readKeys...)

@@ -49,9 +49,16 @@ type defaultClientFactory struct {
 	nodeConnections dict.Dict // map[string]*pool.Pool
 }
 
+// connectionPoolConfig —— 节点间连接池配置。
+//
+// 原配置 MaxIdle=1 / MaxActive=16 是集群转发的瓶颈：
+//   - MaxActive=16：并发转发的命令超过 16 个就要排队等连接，直接拉高延迟；
+//   - MaxIdle=1：一次突发之后大量连接被销毁，下次又要重新建 TCP 连接（churn）。
+//
+// 调大后（每个对端最多 256 条、保留 64 条空闲）可显著提升转发吞吐。
 var connectionPoolConfig = pool.Config{
-	MaxIdle:   1,
-	MaxActive: 16,
+	MaxIdle:   64,
+	MaxActive: 256,
 }
 
 func NewFactory() ConnectionFactory {

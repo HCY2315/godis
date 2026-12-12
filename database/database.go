@@ -255,6 +255,11 @@ func (db *DB) RWLocks(writeKeys []string, readKeys []string) {
 	db.data.RWLocks(writeKeys, readKeys)
 }
 
+// TryRWLocks 尝试获取相关 key 的锁，失败立即返回 false（不阻塞）。
+func (db *DB) TryRWLocks(writeKeys []string, readKeys []string) bool {
+	return db.data.TryRWLocks(writeKeys, readKeys)
+}
+
 // RWUnLocks unlock keys for writing and reading
 func (db *DB) RWUnLocks(writeKeys []string, readKeys []string) {
 	db.data.RWUnLocks(writeKeys, readKeys)

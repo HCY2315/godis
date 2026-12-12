@@ -60,6 +60,9 @@ func execMSet(cluster *core.Cluster, c redis.Connection, cmdLine CmdLine) redis.
 		keys = append(keys, key)
 	}
 	routeMap := getRouteMap(cluster, keys)
+	if r := redirectIfNeeded(cluster, routeMap, keys); r != nil {
+		return r
+	}
 	if len(routeMap) == 1 {
 		// only one node, do it fast
 		for node := range routeMap {
@@ -99,6 +102,9 @@ func execMGet(cluster *core.Cluster, c redis.Connection, cmdLine CmdLine) redis.
 		keys = append(keys, string(cmdLine[i]))
 	}
 	routeMap := getRouteMap(cluster, keys)
+	if r := redirectIfNeeded(cluster, routeMap, keys); r != nil {
+		return r
+	}
 	if len(routeMap) == 1 {
 		// only one node, do it fast
 		for node := range routeMap {

@@ -38,6 +38,7 @@ func MakeCluster() *Cluster {
 		StartAsSeed: config.Properties.ClusterAsSeed,
 		JoinAddress: config.Properties.ClusterSeed,
 		Master:      config.Properties.MasterInCluster,
+		Redirect:    config.Properties.ClusterRedirect,
 	})
 	if err != nil {
 		logger.Error(err.Error())

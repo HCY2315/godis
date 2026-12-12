@@ -53,6 +53,8 @@ type Cluster struct {
 	lastLeaderContact int64
 	// fencingTimeout 写屏障超时；<=0 表示关闭写屏障。
 	fencingTimeout time.Duration
+	// redirect 为 true 时，跨 slot 请求返回 -MOVED 而不是代理转发。
+	redirect bool
 
 	// 慢日志
 	slogLogger *dbimpl.SlowLogger
@@ -64,6 +66,7 @@ type Config struct {
 	StartAsSeed    bool              // 是否作为种子引导新集群
 	JoinAddress    string            // 加入集群时联系的seed地址
 	Master         string            // 以副本身份加入时指向的主节点
+	Redirect       bool              // 是否启用 MOVED 重定向（客户端直连）
 	connectionStub ConnectionFactory // 测试用
 	noCron         bool              // 测试用：不启动后台定时任务
 }
@@ -113,6 +116,7 @@ func NewCluster(cfg *Config) (*Cluster, error) {
 	}
 	// 写屏障：从配置读取超时，并记录启动时间作为初始「最近联系时间」，
 	// 避免刚启动就被误判为失联。
+	cluster.redirect = cfg.Redirect
 	cluster.fencingTimeout = time.Duration(config.Properties.ClusterFencingTimeout) * time.Second
 	atomic.StoreInt64(&cluster.lastLeaderContact, time.Now().UnixNano())
 	cluster.injectInsertCallback()

@@ -408,6 +408,15 @@ func (server *Server) GetUndoLogs(dbIndex int, cmdLine [][]byte) []CmdLine {
 	return server.mustSelectDB(dbIndex).GetUndoLogs(cmdLine)
 }
 
+// TryRWLocks 尝试获取相关 key 的锁，失败立即返回 false（不阻塞）。
+func (server *Server) TryRWLocks(dbIndex int, writeKeys []string, readKeys []string) bool {
+	db, errReply := server.selectDB(dbIndex)
+	if errReply != nil {
+		return false
+	}
+	return db.TryRWLocks(writeKeys, readKeys)
+}
+
 // ExecWithLock executes normal commands, invoker should provide locks
 func (server *Server) ExecWithLock(conn redis.Connection, cmdLine [][]byte) redis.Reply {
 	db, errReply := server.selectDB(conn.GetDBIndex())
