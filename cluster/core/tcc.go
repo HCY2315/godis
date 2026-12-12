@@ -7,14 +7,19 @@
 package core
 
 import (
+	"encoding/json"
+	"errors"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/hdt3213/godis/cluster/raft"
 	"github.com/hdt3213/godis/database"
 	"github.com/hdt3213/godis/interface/redis"
 	"github.com/hdt3213/godis/lib/logger"
 	"github.com/hdt3213/godis/lib/timewheel"
+	"github.com/hdt3213/godis/lib/utils"
+	"github.com/hdt3213/godis/redis/connection"
 	"github.com/hdt3213/godis/redis/protocol"
 )
 
@@ -29,6 +34,25 @@ const prepareTimeout = 30 * time.Second
 // tccLockTimeout —— prepare/rollback 获取 key 锁的最长等待时间。
 // 超过则放弃本次 TCC，避免被长事务/僵尸事务永久阻塞。
 const tccLockTimeout = 5 * time.Second
+
+// 内部 Raft 命令：把 TCC 的最终决定写入 raft，供所有节点恢复时使用。
+const (
+	tccProposeCommand = "cluster.tcc.propose"
+	tccFinishCommand  = "cluster.tcc.finish"
+)
+
+// 恢复策略：
+//   - 决定写入后先给正常提交留 2s，避免和前台 commit 抢；
+//   - 每秒重试一次；
+//   - 超过 10 分钟仍无法完成（例如参与者永久下线），放弃并告警，
+//     避免决定无限增长拖垮状态机。
+const (
+	tccRecoveryDelay  = 2 * time.Second
+	tccDecisionMaxAge = 10 * time.Minute
+)
+
+// TccDecision 是 raft.TccDecision 的别名，避免 commands 包直接依赖 raft 包。
+type TccDecision = raft.TccDecision
 
 // TransactionManager —— 命名含义：分布式事务管理器。
 type TransactionManager struct {
@@ -45,6 +69,10 @@ type TCC struct {
 	// committing 表示正在执行 commit/rollback。
 	// 看门狗看到它为 true 时不会介入，避免把正在提交的事务的锁提前释放。
 	committing bool
+	// committed / rolledBack 记录终态，保证 commit/rollback 的幂等性。
+	// 恢复协程会重复发送 commit，重复执行必须安全。
+	committed  bool
+	rolledBack bool
 }
 
 func newTransactionManager() *TransactionManager {
@@ -57,7 +85,8 @@ func init() {
 	RegisterCmd("prepare", execPrepare)
 	RegisterCmd("commit", execCommit)
 	RegisterCmd("rollback", execRollback)
-
+	RegisterCmd(tccProposeCommand, execTccPropose)
+	RegisterCmd(tccFinishCommand, execTccFinish)
 }
 
 // execPrepare executes prepare command

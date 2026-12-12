@@ -114,3 +114,24 @@ func (fsm *FSM) addNode(id, masterId string) error {
 	}
 	return nil
 }
+
+// ---------- TCC 决定的查询工具 ----------
+
+// GetTccDecision 返回指定事务的决定；不存在返回 nil。
+func (fsm *FSM) GetTccDecision(txID string) *TccDecision {
+	fsm.mu.RLock()
+	defer fsm.mu.RUnlock()
+	return fsm.TccDecisions[txID]
+}
+
+// ListTccDecisions 返回当前所有未完成的事务决定（快照副本）。
+// 供 raft leader 的恢复协程遍历重试，避免持锁做网络 IO。
+func (fsm *FSM) ListTccDecisions() []*TccDecision {
+	fsm.mu.RLock()
+	defer fsm.mu.RUnlock()
+	out := make([]*TccDecision, 0, len(fsm.TccDecisions))
+	for _, d := range fsm.TccDecisions {
+		out = append(out, d)
+	}
+	return out
+}

@@ -103,6 +103,7 @@ func StartNode(cfg *RaftConfig) (*Node, error) {
 		MasterSlaves: make(map[string]*MasterSlave),
 		SlaveMasters: make(map[string]string),
 		Failovers:    make(map[string]*FailoverTask),
+		TccDecisions: make(map[string]*TccDecision),
 	}
 
 	logStore := boltDB
