@@ -2,6 +2,8 @@
 package commands
 
 import (
+	"sort"
+
 	"github.com/hdt3213/godis/cluster/core"
 	"github.com/hdt3213/godis/interface/redis"
 	"github.com/hdt3213/godis/lib/utils"
@@ -30,13 +32,32 @@ type TccTx struct {
 	cmdLines   map[string]CmdLine // node -> CmdLine
 }
 
+// sortedNodes 返回排好序的节点列表。
+//
+// 为什么必须排序：TCC 的 prepare 会在各节点上锁住相关 key，直到 commit 才释放。
+// 如果不同事务按不同顺序去各节点加锁（Go map 遍历顺序是随机的），
+// 就会出现 T1 持有 A 等 B、T2 持有 B 等 A 的分布式死锁。
+// 所有事务按同一顺序加锁即可避免。
+func sortedNodes(m map[string]CmdLine) []string {
+	nodes := make([]string, 0, len(m))
+	for node := range m {
+		nodes = append(nodes, node)
+	}
+	sort.Strings(nodes)
+	return nodes
+}
+
 // execute tcc
 // returns node->result map
 func doTcc(cluster *core.Cluster, c redis.Connection, tx *TccTx) (map[string]redis.Reply, protocol.ErrorReply) {
 	txId := utils.RandString(6)
 
+	// 固定加锁顺序，避免分布式死锁（见 sortedNodes 注释）
+	nodes := sortedNodes(tx.cmdLines)
+
 	// send prepare request
-	for node, cmdLine := range tx.cmdLines {
+	for _, node := range nodes {
+		cmdLine := tx.cmdLines[node]
 		prepareCmd := utils.ToCmdLine("prepare", txId)
 		prepareCmd = append(prepareCmd, cmdLine...)
 		reply := cluster.Relay(node, c, prepareCmd)
@@ -49,7 +70,8 @@ func doTcc(cluster *core.Cluster, c redis.Connection, tx *TccTx) (map[string]red
 	// send commit request
 	commiteCmd := utils.ToCmdLine("commit", txId)
 	result := make(map[string]redis.Reply)
-	for node := range tx.routeMap {
+	// 与 prepare 保持相同顺序
+	for _, node := range nodes {
 		reply := cluster.Relay(node, c, commiteCmd)
 		if err := protocol.Try2ErrorReply(reply); err != nil {
 			requestRollback(cluster, c, txId, tx.routeMap)
@@ -63,7 +85,13 @@ func doTcc(cluster *core.Cluster, c redis.Connection, tx *TccTx) (map[string]red
 
 func requestRollback(cluster *core.Cluster, c redis.Connection, txId string, routeMap RouteMap) {
 	rollbackCmd := utils.ToCmdLine("rollback", txId)
+	// 回滚也按固定顺序，避免与其它事务再次形成相反顺序的等待
+	nodes := make([]string, 0, len(routeMap))
 	for node := range routeMap {
+		nodes = append(nodes, node)
+	}
+	sort.Strings(nodes)
+	for _, node := range nodes {
 		cluster.Relay(node, c, rollbackCmd)
 	}
 }
