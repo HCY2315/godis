@@ -1,12 +1,13 @@
 /*
  * std 网络层：实现 tcp.Handler，把“redis 协议 + 命令执行”接到通用 tcp 服务器上。
  * 阶段定位：连接接入的后半段 + 解析 + 执行 + 回复，全程由每连接一个 goroutine 驱动。
- * 与 gnet 版的区别：这里用 parser.ParseStream（channel 异步）+ goroutine；
- * gnet 版用事件回调（OnTraffic）+ parser.ParseV2。二者共用 connection/db 层。
+ * 解析采用同步 parser.ParseNext（无额外 goroutine/channel）；批量回复在
+ * 输入缓冲区耗尽时统一 Flush。gnet 版用事件回调（OnTraffic）+ parser.ParseV2。
  */
 package std
 
 import (
+	"bufio"
 	"context"
 	"io"
 	"net"
@@ -82,22 +83,14 @@ func (h *Handler) Handle(ctx context.Context, conn net.Conn) {
 	client := connection.NewConn(conn)
 	h.activeConn.Store(client, struct{}{})
 
-	// 【解析阶段】ParseStream 内部起一个 goroutine，把每条解析结果通过 channel 送出来
-	ch := parser.ParseStream(conn)
-	// 批处理：把「已经就绪的多条回复」合并成一次 write（由 Flush 触发），
-	// 避免每条命令都做一次 write 系统调用。
-	var pending *parser.Payload
+	// 【解析阶段】同步解析：不额外起 goroutine/channel。
+	// 直接在当前连接协程里从 bufio.Reader 读命令，避免每条命令一次 chansend/chanrecv
+	// （这两项在高 QPS profile 中共占约 25% CPU）。
+	reader := bufio.NewReaderSize(conn, 64*1024)
 	for {
-		var payload *parser.Payload
-		if pending != nil {
-			payload = pending
-			pending = nil
-		} else {
-			p, ok := <-ch
-			if !ok {
-				break
-			}
-			payload = p
+		payload := parser.ParseNext(reader)
+		if payload == nil {
+			continue
 		}
 
 		if payload.Err != nil {
@@ -134,17 +127,9 @@ func (h *Handler) Handle(ctx context.Context, conn net.Conn) {
 			}
 		}
 
-		// 若下一条已经就绪，继续攒着一起发；否则把这一批刷出去。
-		select {
-		case p, ok := <-ch:
-			if !ok {
-				_ = client.Flush()
-				h.closeClient(client)
-				logger.Info("connection closed: " + client.RemoteAddr())
-				return
-			}
-			pending = p
-		default:
+		// 缓冲区里还有已到达的命令：继续攒批；
+		// 否则先把这一批 Flush 出去，再阻塞读下一条，避免“回复滞留在缓冲区”。
+		if reader.Buffered() == 0 {
 			_ = client.Flush()
 		}
 	}

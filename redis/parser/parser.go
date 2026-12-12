@@ -239,3 +239,59 @@ func protocolError(ch chan<- *Payload, msg string) {
 	err := errors.New("protocol error: " + msg)
 	ch <- &Payload{Err: err}
 }
+
+// ParseNext 从 bufio.Reader 同步解析一条客户端命令（MultiBulk）。
+//
+// 与 ParseStream 的区别：
+//   - 不创建 goroutine、不使用 channel；
+//   - 每次调用解析一条命令，适合 std 服务器「一连接一协程」模型。
+//
+// ParseStream 仍保留给 AOF 重放/主从复制等需要流式消费的场景。
+func ParseNext(reader *bufio.Reader) *Payload {
+	for {
+		line, err := reader.ReadBytes('\n')
+		if err != nil {
+			return &Payload{Err: err}
+		}
+		if len(line) <= 2 || line[len(line)-2] != '\r' {
+			continue // 忽略空行
+		}
+		line = line[:len(line)-2]
+		if len(line) == 0 {
+			continue
+		}
+		if line[0] != '*' {
+			// 兼容 inline command（空格分隔）
+			args := bytes.Split(line, []byte{' '})
+			return &Payload{Data: protocol.MakeMultiBulkReply(args)}
+		}
+		n, err := strconv.ParseInt(string(line[1:]), 10, 64)
+		if err != nil || n < 0 {
+			return &Payload{Err: errors.New("illegal array header: " + string(line))}
+		}
+		args := make([][]byte, 0, n)
+		for i := int64(0); i < n; i++ {
+			hdr, err := reader.ReadBytes('\n')
+			if err != nil {
+				return &Payload{Err: err}
+			}
+			if len(hdr) < 4 || hdr[len(hdr)-2] != '\r' || hdr[0] != '$' {
+				return &Payload{Err: errors.New("illegal bulk string header: " + string(hdr))}
+			}
+			l, err := strconv.ParseInt(string(hdr[1:len(hdr)-2]), 10, 64)
+			if err != nil || l < -1 {
+				return &Payload{Err: errors.New("illegal bulk string length: " + string(hdr))}
+			}
+			if l == -1 {
+				args = append(args, nil)
+				continue
+			}
+			body := make([]byte, l+2)
+			if _, err := io.ReadFull(reader, body); err != nil {
+				return &Payload{Err: err}
+			}
+			args = append(args, body[:l])
+		}
+		return &Payload{Data: protocol.MakeMultiBulkReply(args)}
+	}
+}
