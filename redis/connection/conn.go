@@ -10,10 +10,8 @@ package connection
 
 import (
 	"bufio"
-	"bytes"
 	"io"
 	"net"
-	"runtime/debug"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -144,10 +142,6 @@ func (c *Connection) Write(b []byte) (int, error) {
 
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
-	// TEMP-DEBUG: 抓包含连续两个 CRLF 的异常帧
-	if bytes.Contains(b, []byte("\r\n\r\n")) {
-		logger.Errorf("DOUBLE-CRLF WRITE %q\n%s", b, debug.Stack())
-	}
 	if c.writer != nil {
 		return c.writer.Write(b)
 	}
