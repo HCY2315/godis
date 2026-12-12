@@ -337,7 +337,8 @@ PASS: kill -9 后 AOF 重放恢复 :300 个 key，WAIT 语义正常
 
 1. AOF 默认开启策略 + 崩溃恢复演练纳入 CI（脚本已提供）；
 2. 故障演练：网络分区、磁盘满、AOF 写失败、迁移中断；
-3. 可观测性：Prometheus 指标（复制延迟、`NOREPLICAS`、WAIT 超时、`cluster.tcc.stats`）；
+3. ~~可观测性：Prometheus 指标~~ —— 已完成，见 [monitoring.md](./monitoring.md)
+   （复制延迟、`NOREPLICAS`、WAIT 超时、TCC pending 等均已暴露）；
 4. TCC 决定恢复上限、重试次数做成可配置，并补充告警文档。
 
 ---
@@ -361,3 +362,5 @@ PASS: kill -9 后 AOF 重放恢复 :300 个 key，WAIT 语义正常
 | `cluster/raft/fsm_tcc_test.go` | TCC 决定的 Apply/查询/快照/删除测试 |
 | `example.conf` | 配置示例 |
 | `scripts/aof-crash-drill.sh` | kill -9 + AOF 重放的可重复演练脚本 |
+| `lib/metrics/*` | Prometheus 指标与 `/metrics` 端点 |
+| `docs/monitoring.md` | 指标清单、告警规则、排查手册 |

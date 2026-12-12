@@ -117,6 +117,7 @@ MSET (10 keys): 88417.33 requests per second, p50=3.687 msec
 - **Implementation details**: [docs/internals.md](./docs/internals.md) — concurrency model, IO buffering, locking, AOF, replication
 - **Cluster design**: [docs/cluster-design.md](./docs/cluster-design.md) — slots, Raft, migration, failover, consistency
 - **Data reliability**: [docs/reliability.md](./docs/reliability.md) — WAIT, min-replicas-to-write, ACK/offset accounting, failure drill
+- **Monitoring**: [docs/monitoring.md](./docs/monitoring.md) — Prometheus metrics, alert rules, runbook
 - **Godis vs Redis**: [docs/vs-redis.md](./docs/vs-redis.md) — what is compatible and what is **not**
 
 ![Godis Architecture](./docs/architecture.svg)

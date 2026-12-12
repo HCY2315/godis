@@ -753,3 +753,6 @@ $ MSET {t}:a v1 {t}:b v2      # hashtag 让 key 同 slot
 跨节点 TCC 事务的提交决定已经写入 Raft：协调者在 commit 阶段崩溃时，
 leader 会继续把所有参与者提交完，避免“部分提交”；参与者重启后也能从
 Raft 状态机里找回真实命令补做。详见 [reliability.md](./reliability.md) 第 4.5 节。
+
+集群状态（raft leader、TCC pending、迁移任务、MOVED/CROSSSLOT、写屏障拒绝）
+都可以通过 Prometheus 指标监控，见 [monitoring.md](./monitoring.md)。
