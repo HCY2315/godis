@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"github.com/hashicorp/raft"
+
+	"github.com/hdt3213/godis/lib/logger"
 )
 
 // FSM —— 命名含义：有限状态机（这里存集群元数据）。
@@ -159,7 +161,10 @@ func (fsm *FSM) Apply(log *raft.Log) interface{} {
 		delete(fsm.Failovers, task.ID)
 	} else if entry.Event == EventJoin {
 		task := entry.JoinTask
-		fsm.addNode(task.NodeId, task.Master)
+		if err := fsm.addNode(task.NodeId, task.Master); err != nil {
+			// 不能静默忽略：否则「副本加入但元数据没记录」会导致故障转移找不到候选。
+			logger.Errorf("fsm addNode %s (master=%s) failed: %v", task.NodeId, task.Master, err)
+		}
 	} else if entry.Event == EventTccDecision {
 		if entry.TccDecision != nil {
 			if entry.TccDecision.CreatedAt == 0 {

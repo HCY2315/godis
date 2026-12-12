@@ -314,7 +314,8 @@ func waitFailover(t *testing.T, seed, victim, newMaster string, timeout time.Dur
 		var interesting []string
 		for _, line := range lines {
 			if strings.Contains(line, "failover") || strings.Contains(line, "heartbeat") ||
-				strings.Contains(line, "leader") || strings.Contains(line, "ERROR") {
+				strings.Contains(line, "leader") || strings.Contains(line, "ERROR") ||
+				strings.Contains(line, "addNode") || strings.Contains(line, "join") {
 				interesting = append(interesting, line)
 			}
 		}
