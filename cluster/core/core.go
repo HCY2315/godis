@@ -179,6 +179,7 @@ func NewCluster(cfg *Config) (*Cluster, error) {
 
 	go cluster.clusterCron()
 	go cluster.tccFinishLoop()
+	go cluster.tccRecoveryLoop()
 	return cluster, nil
 }
 

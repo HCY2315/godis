@@ -53,6 +53,9 @@ const (
 	// 只有真正“协调者崩溃/提交失败”的决定才需要恢复协程介入。
 	tccRecoveryDelay  = 5 * time.Second
 	tccDecisionMaxAge = 10 * time.Minute
+	// 恢复重放 commit 时，重新获取 key 锁的最长等待。
+	// 必须远小于前台事务的 5s，避免恢复协程自己把整个集群拖慢。
+	tccRecoveryLockTimeout = time.Second
 )
 
 // TccDecision 是 raft.TccDecision 的别名，避免 commands 包直接依赖 raft 包。
@@ -511,7 +514,20 @@ func (cluster *Cluster) applyCommittedTcc(c redis.Connection, txId string) redis
 		return protocol.MakeOkReply()
 	}
 	logger.Infof("tcc participant lost prepared state, replay commit from raft decision: %s", txId)
-	return cluster.db.Exec(c, cmd)
+	// 注意：不能直接 db.Exec —— 它会在锁冲突时无限等待，
+	// 而该 key 可能正被另一个僵尸事务占用，导致恢复协程卡死。
+	// 这里采用「限时获取 key 锁 + ExecWithLock」，与正常 TCC 的加锁方式保持一致。
+	writeKeys, readKeys := database.GetRelatedKeys(cmd)
+	deadline := time.Now().Add(tccRecoveryLockTimeout)
+	for !cluster.db.TryRWLocks(0, writeKeys, readKeys) {
+		if time.Now().After(deadline) {
+			return protocol.MakeErrReply("ERR tcc recover lock timeout")
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	resp := cluster.db.ExecWithLock(c, cmd)
+	cluster.db.RWUnLocks(0, writeKeys, readKeys)
+	return resp
 }
 
 // hasCommitDecision 查询 Raft 中是否存在该事务的 commit 决定。
@@ -528,12 +544,34 @@ func (cluster *Cluster) hasCommitDecision(txId string) bool {
 //
 // 为什么放在 leader：leader 是唯一的元数据权威，避免多个节点同时驱动同一事务
 // 造成重复执行；leader 切换后新 leader 会自然接管。
+// tccRecoveryLoop 独立于 clusterCron 运行：
+// 恢复过程会做网络 RPC，不能占用 leader 每秒的迁移/故障检测窗口。
+func (cluster *Cluster) tccRecoveryLoop() {
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ticker.C:
+			if cluster.isRaftLeader() {
+				cluster.doTccRecovery()
+			}
+		case <-cluster.closeChan:
+			return
+		}
+	}
+}
+
 func (cluster *Cluster) doTccRecovery() {
 	if cluster.raftNode == nil {
 		return
 	}
 	completed := make([]string, 0, 8)
+	processed := 0
 	for _, decision := range cluster.raftNode.FSM.ListTccDecisions() {
+		// 每轮最多处理 100 条，避免一次恢复把 leader 卡住。
+		if processed >= 100 {
+			break
+		}
 		if decision == nil || decision.ID == "" {
 			continue
 		}
@@ -553,6 +591,7 @@ func (cluster *Cluster) doTccRecovery() {
 			_ = cluster.FinishTccDecision(decision.ID)
 			continue
 		}
+		processed++
 		if cluster.tryCompleteTcc(decision) {
 			completed = append(completed, decision.ID)
 			if len(completed) >= 256 {
