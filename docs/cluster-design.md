@@ -734,3 +734,18 @@ $ MSET {t}:a v1 {t}:b v2      # hashtag 让 key 同 slot
   普通单机客户端会直接看到 `-MOVED` 错误，因此**默认关闭**。
 - 仍然推荐用 hashtag 把相关 key 放到同一 slot：既避免 CROSSSLOT，也避免跨节点事务。
 - 迁移期间 slot 归属仍以 Raft 中的当前 owner 为准，客户端可能收到一次 MOVED 后重试成功。
+
+---
+
+## 16. 数据可靠性（P0）
+
+复制可靠性相关的能力（`WAIT`、`min-replicas-to-write`、ACK/offset 记账、
+全量同步 Flush 死锁修复、故障演练）已单独整理在
+[reliability.md](./reliability.md)。
+
+要点：
+
+- `min-replicas-to-write 1` 时，健康副本不足的节点会拒绝写命令（`NOREPLICAS`）；
+- `WAIT n timeout` 可等待至少 n 个副本确认到当前 offset；
+- 副本每秒 ACK 一次，`WAIT` 还会主动 `GETACK` 降低等待延迟；
+- `master_repl_offset` 只反映“已产生”的复制流，`slaveN:offset` 才是“已确认”位置。
