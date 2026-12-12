@@ -109,16 +109,29 @@ const (
 )
 
 // LogEntry is an entry in raft log, stores a change of cluster
+// putTccDecision 写入一条 TCC 决定；CreatedAt 缺失时补当前时间。
+func (fsm *FSM) putTccDecision(d *TccDecision) {
+	if d.CreatedAt == 0 {
+		// 兼容旧日志/外部注入：没有创建时间时补一个，否则恢复协程会一直跳过。
+		d.CreatedAt = time.Now().UnixNano()
+	}
+	if fsm.TccDecisions == nil {
+		fsm.TccDecisions = make(map[string]*TccDecision)
+	}
+	fsm.TccDecisions[d.ID] = d
+}
+
 type LogEntry struct {
 	Event         int
 	MigratingTask *MigratingTask `json:"MigratingTask,omitempty"`
 	InitTask      *InitTask
 	FailoverTask  *FailoverTask
 	JoinTask      *JoinTask
-	TccDecision   *TccDecision `json:"TccDecision,omitempty"`
-	TccTxID       string       `json:"TccTxID,omitempty"`  // 兼容单条删除
-	TccTxIDs      []string     `json:"TccTxIDs,omitempty"` // 批量删除
-	LeaveTask     *LeaveTask   `json:"LeaveTask,omitempty"`
+	TccDecision   *TccDecision   `json:"TccDecision,omitempty"`
+	TccDecisions  []*TccDecision `json:"TccDecisions,omitempty"`
+	TccTxID       string         `json:"TccTxID,omitempty"`  // 兼容单条删除
+	TccTxIDs      []string       `json:"TccTxIDs,omitempty"` // 批量删除
+	LeaveTask     *LeaveTask     `json:"LeaveTask,omitempty"`
 }
 
 // Apply —— 用途：raft 日志被多数节点提交后回调，按事件类型更新集群元数据。
@@ -167,14 +180,12 @@ func (fsm *FSM) Apply(log *raft.Log) interface{} {
 		}
 	} else if entry.Event == EventTccDecision {
 		if entry.TccDecision != nil {
-			if entry.TccDecision.CreatedAt == 0 {
-				// 兼容旧日志/外部注入：没有创建时间时补一个，否则恢复协程会一直跳过。
-				entry.TccDecision.CreatedAt = time.Now().UnixNano()
+			fsm.putTccDecision(entry.TccDecision)
+		}
+		for _, d := range entry.TccDecisions {
+			if d != nil {
+				fsm.putTccDecision(d)
 			}
-			if fsm.TccDecisions == nil {
-				fsm.TccDecisions = make(map[string]*TccDecision)
-			}
-			fsm.TccDecisions[entry.TccDecision.ID] = entry.TccDecision
 		}
 	} else if entry.Event == EventLeave {
 		if entry.LeaveTask != nil {

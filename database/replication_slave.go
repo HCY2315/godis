@@ -337,7 +337,9 @@ func makeRdbLoader(upgradeAof bool) (*Server, string, error) {
 		return rdbLoader, "", nil
 	}
 	// make aof handler to generate new aof file during loading rdb
-	newAofFile, err := ioutil.TempFile("", "*.aof")
+	// 与 AOF 目标文件放在同一文件系统（工作目录/tmp），
+	// 否则 os.Rename 跨设备会返回 EXDEV，导致全量同步失败。
+	newAofFile, err := ioutil.TempFile(config.GetTmpDir(), "*.aof")
 	if err != nil {
 		return nil, "", fmt.Errorf("create temp rdb failed: %v", err)
 	}
@@ -425,11 +427,11 @@ func (server *Server) receiveAOF(ctx context.Context, configVersion int32) error
 				return configChangedErr
 			}
 			server.Exec(conn, cmdLine.Args)
-			n := len(cmdLine.ToBytes()) // todo: directly get size from socket
+			// 直接从参数计算 RESP 长度，避免为统计 offset 再序列化一次命令
+			// （原实现每条复制命令 ToBytes() 两次，并且打 INFO 日志）。
+			n := respMultiBulkLen(cmdLine.Args)
 			server.slaveStatus.replOffset += int64(n)
 			server.slaveStatus.lastRecvTime = time.Now()
-			logger.Info(fmt.Sprintf("receive %d bytes from master, current offset %d, %s",
-				n, server.slaveStatus.replOffset, strconv.Quote(string(cmdLine.ToBytes()))))
 			server.slaveStatus.mutex.Unlock()
 		case <-ctx.Done():
 			_ = conn.Close()
@@ -526,4 +528,26 @@ func (server *Server) ReplicationOffset() int64 {
 		}
 	}
 	return -1
+}
+
+// respMultiBulkLen 计算一条 MultiBulk 命令的 RESP 字节长度。
+// 复制 offset 需要精确字节数；这里直接按协议计算，避免构造/序列化整条命令。
+func respMultiBulkLen(args [][]byte) int {
+	n := 1 + decDigits(len(args)) + 2 // *<count>\r\n
+	for _, arg := range args {
+		n += 1 + decDigits(len(arg)) + 2 + len(arg) + 2 // $<len>\r\n<arg>\r\n
+	}
+	return n
+}
+
+func decDigits(n int) int {
+	if n == 0 {
+		return 1
+	}
+	d := 0
+	for n > 0 {
+		d++
+		n /= 10
+	}
+	return d
 }

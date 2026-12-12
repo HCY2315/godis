@@ -216,6 +216,17 @@ func NewRegistry() *Registry {
 // Default —— 全局默认注册表；业务代码统一使用它。
 var Default = NewRegistry()
 
+// enabled 表示是否启用「命令级埋点」。
+// 只有配置了 metrics-address（启动了 /metrics）才会打开；
+// 未启用时命令热路径完全跳过计数器和直方图，避免无意义的开销。
+var enabled int32
+
+// Enable 打开命令级指标埋点（在启动 metrics HTTP 服务时调用）。
+func Enable() { atomic.StoreInt32(&enabled, 1) }
+
+// IsEnabled 返回命令级埋点是否开启。
+func IsEnabled() bool { return atomic.LoadInt32(&enabled) == 1 }
+
 func (r *Registry) register(f *family) {
 	r.mu.Lock()
 	r.families[f.name] = f

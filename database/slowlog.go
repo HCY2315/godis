@@ -44,6 +44,11 @@ func NewSlowLogger(maxEntries int, threshold int64) *SlowLogger {
 	}
 }
 
+// Enabled 返回慢日志是否启用：容量为 0 或阈值为负时关闭（与 Redis 语义一致）。
+func (sl *SlowLogger) Enabled() bool {
+	return sl != nil && sl.maxEntries > 0 && sl.threshold >= 0
+}
+
 // Record —— 用途：记录一次命令耗时；未超阈值则直接返回。
 func (sl *SlowLogger) Record(start time.Time, args [][]byte, client string) {
 	if sl == nil || len(sl.entries) == 0 {

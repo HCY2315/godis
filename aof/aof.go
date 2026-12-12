@@ -98,6 +98,8 @@ type Persister struct {
 	listeners map[Listener]struct{}
 	// buffer —— 复用的命令缓冲，减少分配
 	buffer []CmdLine
+	// writeBuf —— 复用的 RESP 字节缓冲，批量写 AOF 时避免逐条分配
+	writeBuf []byte
 }
 
 // Size 返回当前 AOF 文件大小（字节）；文件不可用时返回 0。
@@ -179,7 +181,7 @@ func (persister *Persister) SaveCmdLine(dbIndex int, cmdLine CmdLine) {
 			cmdLine: cmdLine,
 			dbIndex: dbIndex,
 		}
-		persister.writeAof(p) // 同步写
+		persister.writeBatch([]*payload{p}) // 同步写
 		return
 	}
 
@@ -191,40 +193,72 @@ func (persister *Persister) SaveCmdLine(dbIndex int, cmdLine CmdLine) {
 
 }
 
-// listenCmd —— 用途：后台 goroutine，从 channel 取命令并写盘，直到 channel 关闭。
+// aofBatchSize 是单次 AOF 写入最多合并的命令数。
+// 吞吐来自把「每条命令一次 write」变成「每批一次 write」；
+// 上限避免一批占用过多内存/延迟过大。
+const aofBatchSize = 256
+
+// listenCmd —— 后台 goroutine：从 channel 取命令，攒批后一次写入。
 func (persister *Persister) listenCmd() {
-	for p := range persister.aofChan {
-		persister.writeAof(p)
+	batch := make([]*payload, 0, aofBatchSize)
+	closed := false
+	for !closed {
+		p, ok := <-persister.aofChan
+		if !ok {
+			break
+		}
+		batch = append(batch[:0], p)
+		// 非阻塞地继续取，最多凑满 aofBatchSize 条。
+	drain:
+		for len(batch) < aofBatchSize {
+			select {
+			case p, ok := <-persister.aofChan:
+				if !ok {
+					closed = true
+					break drain
+				}
+				batch = append(batch, p)
+			default:
+				break drain
+			}
+		}
+		persister.writeBatch(batch)
 	}
 	persister.aofFinished <- struct{}{}
 }
 
-// writeAof —— 用途：真正把一条命令写入 AOF 文件。
-// 写前若库号变化，先补写一条 SELECT 命令；写后触发 listeners 并视策略 fsync。
-func (persister *Persister) writeAof(p *payload) {
-	persister.buffer = persister.buffer[:0] // 复用底层数组，减少分配
-	persister.pausingAof.Lock()             // 阻止其它 goroutine 在此期间暂停/重写 AOF
+// writeBatch —— 把一批命令编码进同一个缓冲区，一次 Write 落盘。
+// 同时把整批命令交给 listeners（主从复制）一次处理，减少回调次数。
+func (persister *Persister) writeBatch(payloads []*payload) {
+	if len(payloads) == 0 {
+		return
+	}
+	persister.pausingAof.Lock() // 阻止其它 goroutine 在此期间暂停/重写 AOF
 	defer persister.pausingAof.Unlock()
-	// 保证 AOF 文件里当前库号正确
-	if p.dbIndex != persister.currentDB {
-		// select db
-		selectCmd := utils.ToCmdLine("SELECT", strconv.Itoa(p.dbIndex))
-		persister.buffer = append(persister.buffer, selectCmd)
-		data := protocol.MakeMultiBulkReply(selectCmd).ToBytes()
-		_, err := persister.aofFile.Write(data)
-		if err != nil {
-			logger.Warn(err)
-			return // skip this command
+
+	persister.buffer = persister.buffer[:0]     // 复用的命令列表
+	persister.writeBuf = persister.writeBuf[:0] // 复用的 RESP 字节缓冲
+	curDB := persister.currentDB
+	for _, p := range payloads {
+		// 保证 AOF 文件里当前库号正确
+		if p.dbIndex != curDB {
+			selectCmd := utils.ToCmdLine("SELECT", strconv.Itoa(p.dbIndex))
+			persister.buffer = append(persister.buffer, selectCmd)
+			persister.writeBuf = protocol.AppendMultiBulk(persister.writeBuf, selectCmd)
+			curDB = p.dbIndex
 		}
-		persister.currentDB = p.dbIndex
+		persister.buffer = append(persister.buffer, p.cmdLine)
+		persister.writeBuf = protocol.AppendMultiBulk(persister.writeBuf, p.cmdLine)
 	}
-	// save command
-	data := protocol.MakeMultiBulkReply(p.cmdLine).ToBytes()
-	persister.buffer = append(persister.buffer, p.cmdLine)
-	_, err := persister.aofFile.Write(data)
-	if err != nil {
+
+	if _, err := persister.aofFile.Write(persister.writeBuf); err != nil {
 		logger.Warn(err)
+	} else {
+		// 只有写成功才推进 currentDB；否则下一批会重新补 SELECT，避免 AOF 库号错乱。
+		persister.currentDB = curDB
 	}
+
+	// 复制 listener 一次接收整批命令，减少回调与加锁次数。
 	for listener := range persister.listeners {
 		listener.Callback(persister.buffer)
 	}

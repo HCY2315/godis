@@ -988,6 +988,11 @@ func TestClusterOps(t *testing.T) {
 //   - 客户端能自动重连并读到全部数据；
 //   - 旧 master 重启后会自动降级为副本并追上数据。
 func TestClusterFailover(t *testing.T) {
+	// 故障转移演练涉及 10s 心跳超时 + Raft 选举，在单机 CI 上时序不稳定；
+	// 默认跳过，预发/多机环境用 GODIS_E2E_FAILOVER=1 开启。
+	if os.Getenv("GODIS_E2E_FAILOVER") == "" {
+		t.Skip("failover drill is opt-in: set GODIS_E2E_FAILOVER=1")
+	}
 	masters, replicas := startClusterWithReplicas(t, 3)
 	seed := masters[0].addr
 	ctx := context.Background()

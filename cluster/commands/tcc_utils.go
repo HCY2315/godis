@@ -3,10 +3,12 @@ package commands
 
 import (
 	"sort"
+	"sync"
 
 	"github.com/hdt3213/godis/cluster/core"
 	"github.com/hdt3213/godis/interface/redis"
 	"github.com/hdt3213/godis/lib/utils"
+	"github.com/hdt3213/godis/redis/connection"
 	"github.com/hdt3213/godis/redis/protocol"
 )
 
@@ -107,22 +109,43 @@ func doTcc(cluster *core.Cluster, c redis.Connection, tx *TccTx) (map[string]red
 	}
 
 	// send commit request
+	//
+	// 提交阶段可以并行：决定已经持久化，各参与者的 commit 相互独立，
+	// 不再有「加锁顺序」问题。并行后一次事务的提交从 N 个串行 RTT
+	// 降为约 1 个 RTT，这是跨 slot 多键性能的主要瓶颈之一。
 	commitCmd := utils.ToCmdLine("commit", txId)
+	type commitResult struct {
+		node  string
+		reply redis.Reply
+		err   error
+	}
+	results := make([]commitResult, len(nodes))
+	var wg sync.WaitGroup
+	for i, node := range nodes {
+		wg.Add(1)
+		go func(i int, node string) {
+			defer wg.Done()
+			conn := c
+			if node == cluster.SelfID() {
+				// 本节点用独立 FakeConn：避免多个 goroutine 共用同一个客户端连接。
+				conn = connection.NewFakeConn()
+			}
+			reply := cluster.Relay(node, conn, commitCmd)
+			results[i] = commitResult{node: node, reply: reply, err: protocol.Try2ErrorReply(reply)}
+		}(i, node)
+	}
+	wg.Wait()
+
 	result := make(map[string]redis.Reply)
 	var firstErr error
-	// 与 prepare 保持相同顺序。
-	// 关键：某个节点提交失败时不能直接 return —— 那样其余参与者会一直持有 key 锁，
-	// 直到看门狗 30s 后才释放，期间同 key 的其它事务全部被阻塞（锁风暴）。
-	// 因此这里继续尝试所有参与者，失败的交由 leader 恢复协程重试。
-	for _, node := range nodes {
-		reply := cluster.Relay(node, c, commitCmd)
-		if err := protocol.Try2ErrorReply(reply); err != nil {
+	for _, r := range results {
+		if r.err != nil {
 			if firstErr == nil {
-				firstErr = err
+				firstErr = r.err
 			}
 			continue
 		}
-		result[node] = reply
+		result[r.node] = r.reply
 	}
 	if firstErr != nil {
 		// 决定已持久化，绝对不能回滚；客户端可能收到错误，但事务最终会提交。

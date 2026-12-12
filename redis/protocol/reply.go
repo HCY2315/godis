@@ -65,6 +65,26 @@ func MakeMultiBulkReply(args [][]byte) *MultiBulkReply {
 	}
 }
 
+// AppendMultiBulk 把多批量命令编码到 dst 末尾并返回扩展后的切片。
+// 用于 AOF 批量写：多条命令复用同一个缓冲区，避免每条命令一次分配 + 一次 write。
+func AppendMultiBulk(dst []byte, args [][]byte) []byte {
+	dst = append(dst, '*')
+	dst = strconv.AppendInt(dst, int64(len(args)), 10)
+	dst = append(dst, '\r', '\n')
+	for _, arg := range args {
+		if arg == nil {
+			dst = append(dst, '$', '-', '1', '\r', '\n')
+			continue
+		}
+		dst = append(dst, '$')
+		dst = strconv.AppendInt(dst, int64(len(arg)), 10)
+		dst = append(dst, '\r', '\n')
+		dst = append(dst, arg...)
+		dst = append(dst, '\r', '\n')
+	}
+	return dst
+}
+
 // ToBytes marshal redis.Reply
 func (r *MultiBulkReply) ToBytes() []byte {
 	var buf bytes.Buffer

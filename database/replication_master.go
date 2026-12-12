@@ -13,6 +13,7 @@ import (
 	stdatomic "sync/atomic"
 	"time"
 
+	"github.com/hdt3213/godis/config"
 	"github.com/hdt3213/godis/interface/redis"
 	"github.com/hdt3213/godis/lib/logger"
 	"github.com/hdt3213/godis/lib/metrics"
@@ -131,7 +132,10 @@ func (server *Server) bgSaveForReplication() {
 
 // saveForReplication does bg-save and send rdb to waiting slaves
 func (server *Server) saveForReplication() error {
-	rdbFile, err := ioutil.TempFile("", "*.rdb")
+	// 必须放在工作目录的 tmp 下：AOF 重写会在 config.GetTmpDir() 生成临时文件，
+	// 再用 os.Rename 改名为这里的目标文件。如果这里用系统 /tmp（tmpfs），
+	// 而数据盘在另一个文件系统，rename 会返回 EXDEV，复制直接失败。
+	rdbFile, err := ioutil.TempFile(config.GetTmpDir(), "*.rdb")
 	if err != nil {
 		return fmt.Errorf("create temp rdb failed: %v", err)
 	}
@@ -175,7 +179,10 @@ func (server *Server) saveForReplication() error {
 }
 
 func (server *Server) rewriteRDB() error {
-	rdbFile, err := ioutil.TempFile("", "*.rdb")
+	// 必须放在工作目录的 tmp 下：AOF 重写会在 config.GetTmpDir() 生成临时文件，
+	// 再用 os.Rename 改名为这里的目标文件。如果这里用系统 /tmp（tmpfs），
+	// 而数据盘在另一个文件系统，rename 会返回 EXDEV，复制直接失败。
+	rdbFile, err := ioutil.TempFile(config.GetTmpDir(), "*.rdb")
 	if err != nil {
 		return fmt.Errorf("create temp rdb failed: %v", err)
 	}

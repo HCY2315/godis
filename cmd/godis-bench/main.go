@@ -396,6 +396,7 @@ func main() {
 		wg        sync.WaitGroup
 		errorsC   int64
 		movedC    int64
+		askC      int64
 		latMu     sync.Mutex
 		latency   []time.Duration
 		nodeHits  sync.Map // addr -> *int64
@@ -480,6 +481,23 @@ func main() {
 										}
 									}
 								}
+							} else if strings.HasPrefix(errText, "ASK ") {
+								// 迁移窗口：目标节点需要先收到 ASKING，再执行命令。
+								atomic.AddInt64(&askC, 1)
+								fields := strings.Fields(errText)
+								if len(fields) == 3 {
+									if rpc, rerr := cs.get(fields[2]); rerr == nil {
+										_ = rpc.c.SetDeadline(time.Now().Add(*timeout))
+										_, _ = rpc.bw.Write(encodeCmd("ASKING"))
+										_, _ = rpc.bw.Write(encodeCmd(cmd.args...))
+										_ = rpc.bw.Flush()
+										e1, err1 := readReply(rpc.br) // ASKING -> +OK
+										e2, rerr2 := readReply(rpc.br)
+										if rerr2 == nil && err1 == nil && e2 == "" && e1 == "" {
+											atomic.AddInt64(&errorsC, -1)
+										}
+									}
+								}
 							}
 							continue
 						}
@@ -507,9 +525,9 @@ func main() {
 		return latency[idx]
 	}
 	qps := float64(len(latency)+int(atomic.LoadInt64(&errorsC))) / elapsed.Seconds()
-	fmt.Printf("%-6s mode=%-7s c=%-4d P=%-3d n=%-8d qps=%-9.0f p50=%-11v p99=%-11v err=%-6d moved=%d\n",
+	fmt.Printf("%-6s mode=%-7s c=%-4d P=%-3d n=%-8d qps=%-9.0f p50=%-11v p99=%-11v err=%-6d moved=%d ask=%d\n",
 		*op, *mode, *conns, *pipe, *total, qps, pct(0.50), pct(0.99),
-		atomic.LoadInt64(&errorsC), atomic.LoadInt64(&movedC))
+		atomic.LoadInt64(&errorsC), atomic.LoadInt64(&movedC), atomic.LoadInt64(&askC))
 	if errSample != "" {
 		fmt.Printf("err_sample: %s\n", errSample)
 	}

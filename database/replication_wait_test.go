@@ -6,6 +6,7 @@ import (
 
 	"github.com/hdt3213/godis/lib/utils"
 	"github.com/hdt3213/godis/redis/connection"
+	"github.com/hdt3213/godis/redis/protocol"
 	"github.com/hdt3213/godis/redis/protocol/asserts"
 )
 
@@ -128,6 +129,22 @@ func TestIsDataWriteCommand(t *testing.T) {
 	for name, expected := range cases {
 		if got := IsDataWriteCommand(name); got != expected {
 			t.Errorf("IsDataWriteCommand(%q) = %v, expected %v", name, got, expected)
+		}
+	}
+}
+
+// TestRespMultiBulkLen 校验手算的 RESP 长度与真正序列化一致。
+func TestRespMultiBulkLen(t *testing.T) {
+	cases := [][][]byte{
+		{[]byte("ping")},
+		{[]byte("set"), []byte("k"), []byte("v")},
+		{[]byte("mset"), []byte("a"), []byte("1"), []byte("b"), []byte("2")},
+		{[]byte("set"), []byte("{user}:key"), make([]byte, 1000)},
+	}
+	for _, args := range cases {
+		want := len(protocol.MakeMultiBulkReply(args).ToBytes())
+		if got := respMultiBulkLen(args); got != want {
+			t.Errorf("respMultiBulkLen(%d args) = %d, want %d", len(args), got, want)
 		}
 	}
 }

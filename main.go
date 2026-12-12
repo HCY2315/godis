@@ -86,6 +86,7 @@ func main() {
 	// 默认不开启，避免无意中把内部状态暴露到公网。
 	// 推荐只监听 127.0.0.1，再由 Prometheus 通过内网抓取。
 	if addr := config.Properties.MetricsAddr; addr != "" {
+		metrics.Enable()
 		metrics.MaxClients.Set(int64(config.Properties.MaxClients))
 		metrics.MaxMemoryBytes.Set(config.Properties.MaxMemory)
 		metrics.Default.GaugeFunc("godis_connected_clients",

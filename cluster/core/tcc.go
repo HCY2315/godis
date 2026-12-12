@@ -329,22 +329,120 @@ func (cluster *Cluster) ProposeTccDecision(decision *TccDecision) error {
 	if decision.CreatedAt == 0 {
 		decision.CreatedAt = time.Now().UnixNano()
 	}
-	metrics.ClusterTccDecisionsTotal.Inc()
+	// 没有 batcher（测试/异常路径）时退化为单条提交。
+	if cluster.tccDecisionCh == nil {
+		return cluster.proposeTccDecisionBatch([]*TccDecision{decision})
+	}
+	req := &tccDecisionRequest{decision: decision, done: make(chan error, 1)}
+	select {
+	case cluster.tccDecisionCh <- req:
+	case <-cluster.closeChan:
+		return errClusterClosed
+	}
+	select {
+	case err := <-req.done:
+		return err
+	case <-cluster.closeChan:
+		return errClusterClosed
+	}
+}
+
+// ---------- TCC 决定批量提交 ----------
+
+const (
+	// 单批最多合并多少条事务决定。
+	tccDecisionBatchSize = 64
+	// 凑批的最长等待：低并发时最多多等 0.5ms，换取高并发下成批提交。
+	tccDecisionBatchWait = 500 * time.Microsecond
+)
+
+var errClusterClosed = errors.New("cluster is closed")
+
+type tccDecisionRequest struct {
+	decision *TccDecision
+	done     chan error
+}
+
+// tccDecisionBatcher 在后台把并发事务的 commit 决定合并成一条 Raft 日志。
+func (cluster *Cluster) tccDecisionBatcher() {
+	buf := make([]*tccDecisionRequest, 0, tccDecisionBatchSize)
+	var timer *time.Timer
+	var timerC <-chan time.Time
+
+	flush := func() {
+		if len(buf) == 0 {
+			return
+		}
+		cluster.flushTccDecisionBatch(buf)
+		buf = buf[:0]
+		if timer != nil {
+			timer.Stop()
+			timer = nil
+			timerC = nil
+		}
+	}
+
+	for {
+		select {
+		case req := <-cluster.tccDecisionCh:
+			buf = append(buf, req)
+			if len(buf) >= tccDecisionBatchSize {
+				flush()
+			} else if timer == nil {
+				timer = time.NewTimer(tccDecisionBatchWait)
+				timerC = timer.C
+			}
+		case <-timerC:
+			timer = nil
+			timerC = nil
+			flush()
+		case <-cluster.closeChan:
+			flush()
+			// 把仍在队列里的请求全部唤醒，避免调用方永久阻塞。
+			for {
+				select {
+				case req := <-cluster.tccDecisionCh:
+					req.done <- errClusterClosed
+				default:
+					return
+				}
+			}
+		}
+	}
+}
+
+func (cluster *Cluster) flushTccDecisionBatch(reqs []*tccDecisionRequest) {
+	decisions := make([]*TccDecision, 0, len(reqs))
+	for _, req := range reqs {
+		decisions = append(decisions, req.decision)
+	}
+	err := cluster.proposeTccDecisionBatch(decisions)
+	for _, req := range reqs {
+		req.done <- err
+	}
+}
+
+// proposeTccDecisionBatch 一次 Raft 提交多条决定；leader 直接写，follower 转发。
+func (cluster *Cluster) proposeTccDecisionBatch(decisions []*TccDecision) error {
+	if len(decisions) == 0 {
+		return nil
+	}
+	metrics.ClusterTccDecisionsTotal.Add(int64(len(decisions)))
 	if cluster.isRaftLeader() {
 		_, err := cluster.raftNode.Propose(&raft.LogEntry{
-			Event:       raft.EventTccDecision,
-			TccDecision: decision,
+			Event:        raft.EventTccDecision,
+			TccDecisions: decisions,
 		})
 		return err
 	}
-	payload, err := json.Marshal(decision)
+	payload, err := json.Marshal(decisions)
 	if err != nil {
 		return err
 	}
 	return cluster.forwardToLeader(utils.ToCmdLine(tccProposeCommand, string(payload)))
 }
 
-// QueueTccFinish 把「事务已完成」放入本地队列，由后台批量写 Raft。
+// QueueTccFinish 把「事务已完成」放入本地队列// QueueTccFinish 把「事务已完成」放入本地队列，由后台批量写 Raft。
 //
 // 为什么不在客户端路径上直接 Propose：
 //
@@ -451,28 +549,40 @@ func execTccPropose(cluster *Cluster, c redis.Connection, cmdLine CmdLine) redis
 		}
 		return protocol.MakeOkReply()
 	}
-	decision := &TccDecision{}
-	if err := json.Unmarshal(cmdLine[1], decision); err != nil {
-		return protocol.MakeErrReply("ERR invalid tcc decision: " + err.Error())
+	payload := cmdLine[1]
+	var decisions []*TccDecision
+	if len(payload) > 0 && payload[0] == '[' {
+		if err := json.Unmarshal(payload, &decisions); err != nil {
+			return protocol.MakeErrReply("ERR invalid tcc decisions: " + err.Error())
+		}
+	} else {
+		decision := &TccDecision{}
+		if err := json.Unmarshal(payload, decision); err != nil {
+			return protocol.MakeErrReply("ERR invalid tcc decision: " + err.Error())
+		}
+		decisions = []*TccDecision{decision}
 	}
-	if decision.ID == "" {
-		return protocol.MakeErrReply("ERR tcc decision id is required")
+	if len(decisions) == 0 {
+		return protocol.MakeErrReply("ERR empty tcc decisions")
 	}
-	// CreatedAt 用于恢复协程判断"是否给前台提交留了足够时间"。
-	// 由 leader 在写入前统一赋值，保证所有节点看到同一个时间。
-	if decision.CreatedAt == 0 {
-		decision.CreatedAt = time.Now().UnixNano()
+	for _, decision := range decisions {
+		if decision.ID == "" {
+			return protocol.MakeErrReply("ERR tcc decision id is required")
+		}
+		if decision.CreatedAt == 0 {
+			decision.CreatedAt = time.Now().UnixNano()
+		}
 	}
 	if _, err := cluster.raftNode.Propose(&raft.LogEntry{
-		Event:       raft.EventTccDecision,
-		TccDecision: decision,
+		Event:        raft.EventTccDecision,
+		TccDecisions: decisions,
 	}); err != nil {
 		return protocol.MakeErrReply("ERR " + err.Error())
 	}
 	return protocol.MakeOkReply()
 }
 
-// execTccFinish 处理「事务已完成」的请求（同样只能由 leader 写 Raft）。
+// execTccFinish 处理「事务已完成」的请求// execTccFinish 处理「事务已完成」的请求（同样只能由 leader 写 Raft）。
 func execTccFinish(cluster *Cluster, c redis.Connection, cmdLine CmdLine) redis.Reply {
 	if len(cmdLine) != 2 {
 		return protocol.MakeArgNumErrReply(tccFinishCommand)

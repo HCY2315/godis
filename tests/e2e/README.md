@@ -32,6 +32,7 @@ GODIS_BIN=/path/to/godis go test -v -count=1 ./...
 | `TestClusterHashtagPipeline` | 同 slot 的集群 pipeline 与多键命令 |
 | `TestClusterAskDuringMigration` | 3→4 节点扩容期间持续读写，验证 ASK/ASKING |
 | `TestClusterOps` | `CLUSTER INFO/MIGRATIONS/REBALANCE/DECOMMISSION`，并验证下线后数据完整 |
+| `TestClusterFailover` | 3 主 3 从杀主、副本提升、旧主重启降级（默认跳过，`GODIS_E2E_FAILOVER=1` 开启） |
 
 关键点：go-redis 在本地按 **CRC16 % 16384** 计算 slot，
 因此服务端必须使用相同的 slot 算法，否则会报 `Hash slot not served`。

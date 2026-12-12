@@ -119,3 +119,26 @@ func TestFSMLeaveEvent(t *testing.T) {
 		t.Fatalf("all slots should be removed, got %v", fsm.Slot2Node)
 	}
 }
+
+// TestFSMTccBatchDecision 验证一条 Raft 日志可以批量写入多条 TCC 决定。
+func TestFSMTccBatchDecision(t *testing.T) {
+	fsm := newTccTestFSM()
+	entry := &LogEntry{
+		Event: EventTccDecision,
+		TccDecisions: []*TccDecision{
+			{ID: "b1", Commit: true, Participants: []string{"1"}, Cmds: map[string][][]byte{}},
+			{ID: "b2", Commit: true, Participants: []string{"1", "2"}, Cmds: map[string][][]byte{}},
+		},
+	}
+	data, err := json.Marshal(entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fsm.Apply(&raft.Log{Data: data})
+	if fsm.GetTccDecision("b1") == nil || fsm.GetTccDecision("b2") == nil {
+		t.Fatal("batch decisions were not applied")
+	}
+	if len(fsm.ListTccDecisions()) != 2 {
+		t.Fatalf("expected 2 decisions, got %d", len(fsm.ListTccDecisions()))
+	}
+}

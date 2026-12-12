@@ -38,11 +38,18 @@ func RegisterCmd(name string, cmd CmdFunc) {
 // Exec —— 用途：集群版命令执行入口，实现 interface/database.DB。
 // 先处理 auth/ping/info 等本地命令，其余按命令名取出 CmdFunc 执行（内部再做 slot 路由）。
 func (cluster *Cluster) Exec(c redis.Connection, cmdLine [][]byte) (result redis.Reply) {
-	// 指标埋点：先注册（后执行），保证 recover 之后仍能统计到最终结果。
-	// 未知命令记到 other，防止高基数。
+	// 指标/慢日志埋点：与单机一致，未启动 metrics / 未开启慢日志时完全跳过。
 	var metricsLabel string
-	metricsStart := time.Now()
+	metricsOn := metrics.IsEnabled()
+	slogOn := cluster.slogLogger != nil && cluster.slogLogger.Enabled()
+	var cmdStart time.Time
+	if metricsOn || slogOn {
+		cmdStart = time.Now()
+	}
 	defer func() {
+		if !metricsOn {
+			return
+		}
 		label := metricsLabel
 		if label == "" {
 			label = "other"
@@ -51,7 +58,7 @@ func (cluster *Cluster) Exec(c redis.Connection, cmdLine [][]byte) (result redis
 		if result != nil && protocol.IsErrorReply(result) {
 			metrics.CommandErrorsTotal.With(label).Inc()
 		}
-		metrics.CommandDurationSeconds.With(label).Observe(time.Since(metricsStart).Seconds())
+		metrics.CommandDurationSeconds.With(label).Observe(time.Since(cmdStart).Seconds())
 	}()
 	defer func() {
 		if err := recover(); err != nil {
@@ -59,9 +66,6 @@ func (cluster *Cluster) Exec(c redis.Connection, cmdLine [][]byte) (result redis
 			result = &protocol.UnknownErrReply{}
 		}
 	}()
-	// Record the start time of command execution
-	GodisExecCommandStartUnixTime := time.Now()
-
 	cmdName := strings.ToLower(string(cmdLine[0]))
 	metricsLabel = cmdName
 	if _, ok := commands[cmdName]; !ok {
@@ -130,7 +134,9 @@ func (cluster *Cluster) Exec(c redis.Connection, cmdLine [][]byte) (result redis
 		return protocol.MakeErrReply("ERR unknown command '" + cmdName + "', or not supported in cluster mode")
 	}
 	exec := cmdFunc(cluster, c, cmdLine)
-	cluster.slogLogger.Record(GodisExecCommandStartUnixTime, cmdLine, c.Name())
+	if slogOn {
+		cluster.slogLogger.Record(cmdStart, cmdLine, c.Name())
+	}
 	return exec
 
 }

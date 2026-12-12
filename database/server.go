@@ -167,12 +167,23 @@ func NewStandaloneServer() *Server {
 // 阶段定位：解析之后的“执行阶段”总入口。
 // 注意：GodisExecCommandStartUnixTime 每次命令都取时间戳用于慢日志，是固定开销之一。
 func (server *Server) Exec(c redis.Connection, cmdLine [][]byte) (result redis.Reply) {
-	// 指标埋点：defer 必须在 recover 之前注册（Go defer 是 LIFO），
+	// 指标/慢日志埋点：
+	//   - 只有启动了 /metrics 才记录命令级指标（未启动时连计数器都跳过）；
+	//   - 只有慢日志真正启用时才取时间戳，避免每条命令一次 time.Now。
+	// defer 必须在 recover 之前注册（Go defer 是 LIFO），
 	// 这样 panic 被 recover 成错误回复后，指标仍能看到最终结果。
 	var cmdName string
 	var metricsLabel string
-	metricsStart := time.Now()
+	metricsOn := metrics.IsEnabled()
+	slogOn := server.slogLogger != nil && server.slogLogger.Enabled()
+	var cmdStart time.Time
+	if metricsOn || slogOn {
+		cmdStart = time.Now()
+	}
 	defer func() {
+		if !metricsOn {
+			return
+		}
 		// 未知命令统一记为 other，防止客户端用随机命令名制造高基数指标。
 		label := metricsLabel
 		if label == "" {
@@ -182,7 +193,7 @@ func (server *Server) Exec(c redis.Connection, cmdLine [][]byte) (result redis.R
 		if result != nil && protocol.IsErrorReply(result) {
 			metrics.CommandErrorsTotal.With(label).Inc()
 		}
-		metrics.CommandDurationSeconds.With(label).Observe(time.Since(metricsStart).Seconds())
+		metrics.CommandDurationSeconds.With(label).Observe(time.Since(cmdStart).Seconds())
 	}()
 	// 兜底 recover：任何命令 panic 都转成 UnknownErrReply，避免拖垮整个服务
 	defer func() {
@@ -191,9 +202,6 @@ func (server *Server) Exec(c redis.Connection, cmdLine [][]byte) (result redis.R
 			result = &protocol.UnknownErrReply{}
 		}
 	}()
-	// 记录命令开始时间（用于慢日志）
-	GodisExecCommandStartUnixTime := time.Now()
-
 	cmdName = strings.ToLower(string(cmdLine[0]))
 	metricsLabel = cmdName
 	if _, ok := cmdTable[cmdName]; !ok {
@@ -338,8 +346,10 @@ func (server *Server) Exec(c redis.Connection, cmdLine [][]byte) (result redis.R
 	}
 
 	exec := selectedDB.Exec(c, cmdLine)
-	// 记录慢查询日志供 SLOWLOG 查看
-	server.slogLogger.Record(GodisExecCommandStartUnixTime, cmdLine, c.Name())
+	// 记录慢查询日志供 SLOWLOG 查看（未启用时连 time.Since 都省略）
+	if slogOn {
+		server.slogLogger.Record(cmdStart, cmdLine, c.Name())
+	}
 	return exec
 }
 
