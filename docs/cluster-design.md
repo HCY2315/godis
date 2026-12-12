@@ -492,6 +492,8 @@ $ go run reploffset 127.0.0.1:7401 127.0.0.1:7402
 | 15 | 无内存上限 | OOM 风险 | `maxmemory` + noeviction 拒绝写 |
 | 16 | 无脑裂防护 | 分区期间旧主继续写 → 丢数据 | `cluster-fencing-timeout` 写屏障 |
 | 17 | `boltdb/bolt v1.3.1` 在 `-race` 下 checkptr 崩溃 | 无法做竞态检测 | 升级 `raft-boltdb/v2` + `bbolt` |
+| 18 | rebalance 一次向同一目标节点并发发起多个迁移 | 目标节点只允许一个导入，其余报 `another migrating task in progress` | 每轮只触发一个任务，并检查 FSM 中是否有进行中的迁移 |
+| 19 | `importingTask` 被 `execExport` 误用且**从不清理** | 节点成功迁移一次后，永久拒绝后续导出/导入（第 3 个节点永远分不到 slot） | 新增 `exportingTask` 字段；导出/导入结束后 `defer` 清空 |
 
 ### 13.2 故障转移压测（3 节点）
 
