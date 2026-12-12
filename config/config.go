@@ -59,6 +59,10 @@ type ServerProperties struct {
 	// —— 网络层选择 ——
 	UseGnet bool `cfg:"use-gnet"` // true=用 gnet 事件驱动模型；false=用 std 协程模型
 
+	// MetricsAddr 是 Prometheus /metrics 的监听地址（如 127.0.0.1:9100）；
+	// 为空表示不启动指标服务。
+	MetricsAddr string `cfg:"metrics-address"`
+
 	// —— 慢日志 ——
 	SlowLogSlowerThan int64 `cfg:"slowlog-log-slower-than"` // 超过多少微秒记为慢命令
 	SlowLogMaxLen     int   `cfg:"slowlog-max-len"`         // 慢日志最多保留多少条

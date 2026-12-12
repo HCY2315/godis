@@ -18,6 +18,7 @@ import (
 	"github.com/hdt3213/godis/lib/logger"
 	"github.com/hdt3213/godis/redis/connection"
 	"github.com/hdt3213/godis/redis/parser"
+	"github.com/hdt3213/godis/tcp"
 	"github.com/panjf2000/gnet/v2"
 )
 
@@ -62,6 +63,8 @@ func (s *GnetServer) OnOpen(c gnet.Conn) (out []byte, action gnet.Action) {
 	client := connection.NewConn(c)
 	c.SetContext(client)
 	atomic.AddInt32(&s.connected, 1)
+	// 与 std 版共用同一个在线客户端计数，供 /metrics 使用。
+	atomic.AddInt32(&tcp.ClientCounter, 1)
 	return
 }
 
@@ -71,6 +74,7 @@ func (s *GnetServer) OnClose(c gnet.Conn, err error) (action gnet.Action) {
 		logger.Infof("error occurred on connection=%s, %v\n", c.RemoteAddr().String(), err)
 	}
 	atomic.AddInt32(&s.connected, -1)
+	atomic.AddInt32(&tcp.ClientCounter, -1)
 	conn := c.Context().(redis.Connection)
 	s.db.AfterClientClose(conn)
 	return

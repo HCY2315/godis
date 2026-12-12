@@ -13,15 +13,18 @@ import (
 	"net/http"
 	_ "net/http/pprof" // 仅当设置 PPROF=1 时通过环境变量开启，见 main()
 	"os"
+	"sync/atomic"
 
 	"github.com/hdt3213/godis/cluster"
 	"github.com/hdt3213/godis/config"
 	"github.com/hdt3213/godis/database"
 	idatabase "github.com/hdt3213/godis/interface/database"
 	"github.com/hdt3213/godis/lib/logger"
+	"github.com/hdt3213/godis/lib/metrics"
 	"github.com/hdt3213/godis/lib/utils"
 	"github.com/hdt3213/godis/redis/server/gnet"
 	stdserver "github.com/hdt3213/godis/redis/server/std"
+	"github.com/hdt3213/godis/tcp"
 )
 
 var banner = `
@@ -78,6 +81,23 @@ func main() {
 		config.SetupConfig(configFilename)
 	}
 	listenAddr := fmt.Sprintf("%s:%d", config.Properties.Bind, config.Properties.Port)
+
+	// 【可选】Prometheus 指标：配置 metrics-address 后启动 /metrics。
+	// 默认不开启，避免无意中把内部状态暴露到公网。
+	// 推荐只监听 127.0.0.1，再由 Prometheus 通过内网抓取。
+	if addr := config.Properties.MetricsAddr; addr != "" {
+		metrics.MaxClients.Set(int64(config.Properties.MaxClients))
+		metrics.MaxMemoryBytes.Set(config.Properties.MaxMemory)
+		metrics.Default.GaugeFunc("godis_connected_clients",
+			"Number of currently connected clients.",
+			func() int64 { return int64(atomic.LoadInt32(&tcp.ClientCounter)) })
+		go func() {
+			logger.Infof("metrics listening on %s/metrics", addr)
+			if err := http.ListenAndServe(addr, metrics.Handler()); err != nil {
+				logger.Errorf("metrics server failed: %v", err)
+			}
+		}()
+	}
 
 	// 【阶段3+4】构造存储引擎并选择网络层
 	var err error
