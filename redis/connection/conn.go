@@ -12,6 +12,7 @@ import (
 	"bufio"
 	"io"
 	"net"
+	"runtime/debug"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -142,6 +143,10 @@ func (c *Connection) Write(b []byte) (int, error) {
 
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
+	// TEMP-DEBUG: 抓只含 CRLF 的异常写入
+	if len(b) >= 2 && b[0] == '\r' && b[1] == '\n' {
+		logger.Errorf("CRLF-ONLY WRITE len=%d\n%s", len(b), debug.Stack())
+	}
 	if c.writer != nil {
 		return c.writer.Write(b)
 	}
