@@ -116,6 +116,9 @@ func (h *Handler) Handle(ctx context.Context, conn net.Conn) {
 		} else if r, ok := payload.Data.(*protocol.MultiBulkReply); !ok {
 			// 命令必须是多批量（数组）协议
 			logger.Error("require multi bulk protocol")
+		} else if len(r.Args) == 0 {
+			// 空命令（*0）：回复错误，避免下游 args[0] 越界。
+			_, _ = client.Write(protocol.MakeErrReply("ERR empty command").ToBytes())
 		} else {
 			// 【执行阶段】交给存储引擎（单机/集群）
 			result := h.db.Exec(client, r.Args)
@@ -133,9 +136,6 @@ func (h *Handler) Handle(ctx context.Context, conn net.Conn) {
 			_ = client.Flush()
 		}
 	}
-	_ = client.Flush()
-	h.closeClient(client)
-	logger.Info("connection closed: " + client.RemoteAddr())
 }
 
 // Close —— 用途：优雅关闭。先置关闭标志拒绝新请求，再遍历关闭所有活跃连接，最后关 db。
