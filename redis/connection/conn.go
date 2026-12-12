@@ -10,6 +10,7 @@ package connection
 
 import (
 	"bufio"
+	"bytes"
 	"io"
 	"net"
 	"runtime/debug"
@@ -143,9 +144,9 @@ func (c *Connection) Write(b []byte) (int, error) {
 
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
-	// TEMP-DEBUG: 抓只含 CRLF 的异常写入
-	if len(b) >= 2 && b[0] == '\r' && b[1] == '\n' {
-		logger.Errorf("CRLF-ONLY WRITE len=%d\n%s", len(b), debug.Stack())
+	// TEMP-DEBUG: 抓包含连续两个 CRLF 的异常帧
+	if bytes.Contains(b, []byte("\r\n\r\n")) {
+		logger.Errorf("DOUBLE-CRLF WRITE %q\n%s", b, debug.Stack())
 	}
 	if c.writer != nil {
 		return c.writer.Write(b)
