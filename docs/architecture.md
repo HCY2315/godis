@@ -105,7 +105,7 @@ flowchart TB
 | 网络 | `tcp/` | 只负责 accept、信号、连接生命周期 | `ListenAndServe`、`Config` |
 | 网络 | `redis/server/std/` | 每连接一个 goroutine，解析→执行→回复 | `Handler.Handle` |
 | 网络 | `redis/server/gnet/` | 基于 gnet 的 epoll 回调模型 | `OnOpen/OnTraffic/OnClose` |
-| 协议 | `redis/parser/` | RESP 协议解析（流式） | `ParseStream`、`ParseV2` |
+| 协议 | `redis/parser/` | RESP 协议解析（std 同步 / 流式 / gnet） | `ParseNext`、`ParseStream`、`ParseV2` |
 | 协议 | `redis/protocol/` | 回复类型与编码 | `StatusReply`、`BulkReply`… |
 | 协议 | `redis/connection/` | 会话状态 + 输出缓冲（批量 flush） | `Connection` |
 | 接口 | `interface/database/` | 引擎统一接口 | `DB`、`DBEngine` |
@@ -137,7 +137,7 @@ sequenceDiagram
     T->>T: accept，检查 maxclients
     T->>H: go Handle(conn)
     H->>H: connection.NewConn（分配 16KB 输出缓冲）
-    H->>P: ParseStream(conn)
+    H->>P: ParseNext(reader)（同步）
     P-->>H: Payload{CmdLine}
     H->>H: 认证/写屏障/内存检查
     H->>DB: Exec(cmdLine)
@@ -150,7 +150,7 @@ sequenceDiagram
 
 要点：
 
-1. **解析在独立 goroutine**，通过 channel 把命令交给处理协程；
+1. **解析与执行在同一个连接协程**（`ParseNext` 同步解析），避免每命令一次 channel 往返；
 2. **回复先进 `bufio.Writer`**，一批处理完才真正 `write`（这是性能关键，见 `cluster-design.md` 第 14 节）；
 3. 每个连接一个 `connection.Connection`，承载 MULTI/WATCH/SELECT/订阅等会话状态。
 

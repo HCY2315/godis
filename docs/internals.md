@@ -10,8 +10,7 @@
 ```
 socket 数据
   → tcp.accept（检查 maxclients）
-  → 连接协程：parser.ParseStream（bufio + 按行解析 RESP）
-  → channel 把 CmdLine 交给处理协程
+  → 连接协程：parser.ParseNext（bufio 同步解析 RESP，无额外 goroutine/channel）
   → 鉴权 / 写屏障 / maxmemory 检查
   → db.Exec → cmdTable 查表 → prepare 提取读写 key
   → RWLocks(写key, 读key)（去重 + 排序，防死锁）
@@ -103,11 +102,16 @@ for {
 
 特殊处理：收到 `+FULLRESYNC` 后紧跟着的是 **RDB 二进制块**，走 `parseRDBBulkString`。
 
-解析结果通过 channel 交给处理协程：
+std 服务器现在直接在当前连接协程里调用 `ParseNext` 同步解析：
 
 ```go
-ch <- &Payload{Data: protocol.MakeMultiBulkReply(...)}
+payload := parser.ParseNext(reader)
 ```
+
+原实现用 `ParseStream`：一个 goroutine 解析、通过 channel 交给处理协程。
+高 QPS 下 `chansend/chanrecv` 与调度占 CPU 约 25%，且 handler 常常拿不到下一条已解析命令，
+导致每条回复都 flush 一次（GET 场景 syscall 占 CPU 49%）。
+`ParseStream` 仍保留给 AOF 重放/主从复制等流式场景。
 
 ### 3.3 会话状态
 
