@@ -127,7 +127,6 @@ func (server *Server) bgSaveForReplication() {
 
 // saveForReplication does bg-save and send rdb to waiting slaves
 func (server *Server) saveForReplication() error {
-	logger.Infof("DEBUG saveForReplication enter")
 	rdbFile, err := ioutil.TempFile("", "*.rdb")
 	if err != nil {
 		return fmt.Errorf("create temp rdb failed: %v", err)
@@ -143,9 +142,7 @@ func (server *Server) saveForReplication() error {
 	server.masterStatus.aofListener = aofListener
 	server.masterStatus.mu.Unlock()
 
-	logger.Infof("DEBUG saveForReplication generating rdb")
 	err = server.persister.GenerateRDBForReplication(rdbFilename, aofListener, nil)
-	logger.Infof("DEBUG saveForReplication rdb done err=%v", err)
 	if err != nil {
 		return err
 	}
@@ -242,6 +239,14 @@ func (server *Server) masterFullReSyncWithSlave(slave *slaveClient) error {
 	if err != nil {
 		return fmt.Errorf("full resync write backlog to slave failed: %v", err)
 	}
+	// 关键：副本在收到 FULLRESYNC/RDB 之前不会发送任何命令，
+	// 因此不能指望「处理下一条命令时顺带 Flush」。
+	// 不在这里显式 Flush，数据会一直留在带缓冲的输出里，双方互相等待（死锁）。
+	if f, ok := slave.conn.(interface{ Flush() error }); ok {
+		if err := f.Flush(); err != nil {
+			return fmt.Errorf("flush full resync payload to slave failed: %v", err)
+		}
+	}
 
 	// set slave as online
 	server.setSlaveOnline(slave, currentOffset)
@@ -273,6 +278,12 @@ func (server *Server) masterTryPartialSyncWithSlave(slave *slaveClient, replId s
 	_, err = slave.conn.Write(backlog)
 	if err != nil {
 		return fmt.Errorf("partial resync write backlog to slave failed: %v", err)
+	}
+	// 同全量同步：副本握手期间不会发命令，必须主动 Flush。
+	if f, ok := slave.conn.(interface{ Flush() error }); ok {
+		if err := f.Flush(); err != nil {
+			return fmt.Errorf("flush partial resync payload to slave failed: %v", err)
+		}
 	}
 
 	// set slave online
@@ -326,7 +337,6 @@ func (server *Server) execPSync(c redis.Connection, args [][]byte) redis.Reply {
 	}
 	server.masterStatus.mu.Lock()
 	defer server.masterStatus.mu.Unlock()
-	logger.Infof("DEBUG execPSync start, bgSaveState=%d, slaveExists=%v", server.masterStatus.bgSaveState, server.masterStatus.slaveMap[c] != nil)
 	slave := server.masterStatus.slaveMap[c]
 	if slave == nil {
 		slave = &slaveClient{
@@ -336,7 +346,6 @@ func (server *Server) execPSync(c redis.Connection, args [][]byte) redis.Reply {
 		server.masterStatus.slaveMap[c] = slave
 	}
 	if server.masterStatus.bgSaveState == bgSaveIdle {
-		logger.Infof("DEBUG execPSync idle branch")
 		slave.state = slaveStateWaitSaveEnd
 		server.masterStatus.waitSlaves[slave] = struct{}{}
 		server.bgSaveForReplication()
@@ -379,7 +388,6 @@ func (server *Server) execReplConf(c redis.Connection, args [][]byte) redis.Repl
 		value := string(args[i+1])
 		switch key {
 		case "ack":
-			logger.Infof("DEBUG master got ACK from %s: %s", c.Name(), value)
 			offset, err := strconv.ParseInt(value, 10, 64)
 			if err != nil {
 				return protocol.MakeErrReply("ERR value is not an integer or out of range")
@@ -394,7 +402,6 @@ func (server *Server) execReplConf(c redis.Connection, args [][]byte) redis.Repl
 			server.masterStatus.mu.Unlock()
 			return &protocol.NoReply{}
 		case "listening-port", "ip-address":
-			logger.Infof("DEBUG master got REPLCONF %s %s", key, value)
 			// 副本握手时会先发送 REPLCONF listening-port / ip-address。
 			// 这个时机早于 PSYNC，因此这里要先把 slaveClient 建出来，
 			// 否则 INFO replication / 集群运维就看不到真实的服务端口（只能看到临时端口）。
@@ -713,12 +720,18 @@ func (server *Server) ReplicationInfo() []byte {
 		for slave := range server.masterStatus.onlineSlaves {
 			ip := slave.announceIp
 			port := slave.announcePort
-			if ip == "" && slave.conn != nil {
-				// 没配置 announce 地址时，用 TCP 对端地址代替，方便运维定位。
+			if slave.conn != nil && (ip == "" || port == 0) {
+				// 没配置 announce 地址时，用 TCP 对端地址补齐缺失字段，
+				// 方便运维定位。注意 ip / port 分别回退：
+				// 副本通常只上报 listening-port，不会上报 ip-address。
 				if host, portStr, err := net.SplitHostPort(slave.conn.RemoteAddr()); err == nil {
-					ip = host
-					if p, err := strconv.Atoi(portStr); err == nil {
-						port = p
+					if ip == "" {
+						ip = host
+					}
+					if port == 0 {
+						if p, err := strconv.Atoi(portStr); err == nil {
+							port = p
+						}
 					}
 				}
 			}

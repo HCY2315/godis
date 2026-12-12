@@ -542,7 +542,6 @@ func (server *Server) startReplCron() {
 				if mdb.slaveStatus == nil {
 					continue
 				}
-				logger.Infof("DEBUG ack ticker fired, masterConn nil? %v", mdb.slaveStatus.masterConn == nil)
 				if err := mdb.slaveStatus.sendAck2Master(); err != nil {
 					logger.Error("send replication ack failed: " + err.Error())
 				}

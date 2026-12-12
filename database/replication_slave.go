@@ -484,7 +484,6 @@ func (repl *slaveStatus) sendAck2Master() error {
 	psyncCmdLine := utils.ToCmdLine("REPLCONF", "ACK",
 		strconv.FormatInt(offset, 10))
 	psyncReq := protocol.MakeMultiBulkReply(psyncCmdLine)
-	logger.Infof("DEBUG slave sending ACK offset=%d", offset)
 	_, err := conn.Write(psyncReq.ToBytes())
 	// logger.Info("send ack to master")
 	return err
