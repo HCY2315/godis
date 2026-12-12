@@ -31,6 +31,8 @@ func execCluster(cluster *core.Cluster, c redis.Connection, cmdLine CmdLine) red
 		return protocol.MakeIntReply(int64(cluster.GetSlot(string(cmdLine[2]))))
 	case "slots":
 		return clusterSlotsReply(cluster)
+	case "shards":
+		return clusterShardsReply(cluster)
 	case "info":
 		return protocol.MakeBulkReply([]byte(
 			"# Cluster\r\ncluster_enabled:1\r\ncluster_state:ok\r\n"))
@@ -90,6 +92,67 @@ func clusterSlotsReply(cluster *core.Cluster) redis.Reply {
 		emit(start, prev)
 	}
 	return protocol.MakeMultiRawReply(items)
+}
+
+// clusterShardsReply 输出 Redis 7 的 CLUSTER SHARDS 结构。
+// 新版客户端（如 go-redis v9）优先用它构建路由表。
+//
+//	*N                        每个分片一项
+//	  *4 ["slots", [起,止,...], "nodes", [节点描述...]]
+//	节点描述为 key/value 数组：id/port/ip/endpoint/role/replication-offset/health
+func clusterShardsReply(cluster *core.Cluster) redis.Reply {
+	byNode := cluster.SlotsByNode()
+	nodes := make([]string, 0, len(byNode))
+	for node := range byNode {
+		nodes = append(nodes, node)
+	}
+	sort.Strings(nodes)
+
+	shards := make([]redis.Reply, 0, len(nodes))
+	for _, node := range nodes {
+		slots := byNode[node]
+		if len(slots) == 0 {
+			continue
+		}
+		ip, portStr, err := net.SplitHostPort(node)
+		if err != nil {
+			continue
+		}
+		port, _ := strconv.Atoi(portStr)
+
+		// slots 平铺成 [start1,end1,start2,end2,...]
+		slotArr := make([]redis.Reply, 0, 2)
+		for _, r := range mergeRanges(slots) {
+			slotArr = append(slotArr,
+				protocol.MakeIntReply(int64(r[0])),
+				protocol.MakeIntReply(int64(r[1])))
+		}
+
+		nodeDesc := protocol.MakeMultiRawReply([]redis.Reply{
+			protocol.MakeBulkReply([]byte("id")),
+			protocol.MakeBulkReply([]byte(node)),
+			protocol.MakeBulkReply([]byte("port")),
+			protocol.MakeIntReply(int64(port)),
+			protocol.MakeBulkReply([]byte("ip")),
+			protocol.MakeBulkReply([]byte(ip)),
+			protocol.MakeBulkReply([]byte("endpoint")),
+			protocol.MakeBulkReply([]byte(ip)),
+			protocol.MakeBulkReply([]byte("role")),
+			protocol.MakeBulkReply([]byte("master")),
+			protocol.MakeBulkReply([]byte("replication-offset")),
+			protocol.MakeIntReply(0),
+			protocol.MakeBulkReply([]byte("health")),
+			protocol.MakeBulkReply([]byte("online")),
+		})
+
+		shards = append(shards, protocol.MakeMultiRawReply([]redis.Reply{
+			protocol.MakeBulkReply([]byte("slots")),
+			protocol.MakeMultiRawReply(slotArr),
+			protocol.MakeBulkReply([]byte("nodes")),
+			protocol.MakeMultiRawReply([]redis.Reply{nodeDesc}),
+		}))
+	}
+	return protocol.MakeMultiRawReply(shards)
 }
 
 // clusterNodesReply 输出简化的 CLUSTER NODES 文本。
