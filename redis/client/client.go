@@ -37,6 +37,12 @@ type Client struct {
 
 	status  int32
 	working *sync.WaitGroup // 计数未完成的请求（待发+待收）
+
+	// closeOnce 保证 Close 只执行一次：重连失败与上层关闭可能并发调用 Close，
+	// 重复 close 同一个 channel 会 panic: close of closed channel（实测会导致节点崩溃）。
+	closeOnce sync.Once
+	// closeChan 用于通知 heartbeat goroutine 退出（ticker.Stop 不会关闭 C）。
+	closeChan chan struct{}
 }
 
 // request —— 命名含义：发往服务器的一条请求及其回复。
@@ -70,6 +76,7 @@ func MakeClient(addr string) (*Client, error) {
 		pendingReqs: make(chan *request, chanSize),
 		waitingReqs: make(chan *request, chanSize),
 		working:     &sync.WaitGroup{},
+		closeChan:   make(chan struct{}),
 	}, nil
 }
 
@@ -86,22 +93,34 @@ func (client *Client) Start() {
 	atomic.StoreInt32(&client.status, running)
 }
 
-// Close stops asynchronous goroutines and close connection
+// Close stops asynchronous goroutines and close connection.
+// 幂等：可被并发多次调用（重连失败与上层关闭都会调），只会真正执行一次。
 func (client *Client) Close() {
-	atomic.StoreInt32(&client.status, closed)
-	client.ticker.Stop()
-	// stop new request
-	close(client.pendingReqs)
+	client.closeOnce.Do(func() {
+		atomic.StoreInt32(&client.status, closed)
+		if client.closeChan != nil {
+			close(client.closeChan) // 通知 heartbeat 退出
+		}
+		if client.ticker != nil {
+			client.ticker.Stop()
+		}
+		// stop new request
+		close(client.pendingReqs)
 
-	// wait stop process
-	client.working.Wait()
+		// wait stop process
+		client.working.Wait()
 
-	// clean
-	_ = client.conn.Close()
-	close(client.waitingReqs)
+		// clean
+		_ = client.conn.Close()
+		close(client.waitingReqs)
+	})
 }
 
 func (client *Client) reconnect() {
+	// 已被上层关闭：不要再重连，也不要再 Close（避免重复关闭 channel）
+	if atomic.LoadInt32(&client.status) == closed {
+		return
+	}
 	logger.Info("reconnect with: " + client.addr)
 	_ = client.conn.Close() // ignore possible errors from repeated closes
 
@@ -134,8 +153,13 @@ func (client *Client) reconnect() {
 }
 
 func (client *Client) heartbeat() {
-	for range client.ticker.C {
-		client.doHeartbeat()
+	for {
+		select {
+		case <-client.ticker.C:
+			client.doHeartbeat()
+		case <-client.closeChan:
+			return
+		}
 	}
 }
 
