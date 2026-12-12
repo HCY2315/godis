@@ -50,6 +50,11 @@ type ServerProperties struct {
 	SlaveAnnouncePort int    `cfg:"slave-announce-port"`
 	SlaveAnnounceIP   string `cfg:"slave-announce-ip"`
 	ReplTimeout       int    `cfg:"repl-timeout"`
+	// MinReplicasToWrite —— 至少要有多少个「健康副本」才允许写（0=不限制）。
+	// 用于防止主节点在只有很少/没有副本时继续写，降低主故障时的数据丢失风险。
+	MinReplicasToWrite int `cfg:"min-replicas-to-write"`
+	// MinReplicasMaxLag —— 副本的 ACK 超过该秒数视为「不健康」（仅与 MinReplicasToWrite 配合）。
+	MinReplicasMaxLag int `cfg:"min-replicas-max-lag"`
 
 	// —— 网络层选择 ——
 	UseGnet bool `cfg:"use-gnet"` // true=用 gnet 事件驱动模型；false=用 std 协程模型
@@ -120,6 +125,9 @@ func init() {
 		Port:       6379,
 		AppendOnly: false,
 		RunID:      utils.RandString(40),
+		// 与 Redis 默认值一致：副本 ACK 超过 10s 视为不健康。
+		// 仅当 min-replicas-to-write > 0 时才参与判定。
+		MinReplicasMaxLag: 10,
 	}
 }
 

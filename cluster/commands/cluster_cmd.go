@@ -13,6 +13,15 @@ import (
 
 func init() {
 	core.RegisterCmd("cluster", execCluster)
+	// WAIT 不带 key，无法按 slot 路由：直接在「收到命令的节点」执行，
+	// 等待该节点自己的副本确认。若业务需要多节点共同确认，
+	// 应对每个 slot 的 owner 分别调用 WAIT。
+	core.RegisterCmd("wait", execWait)
+}
+
+// execWait 在本地（当前节点）执行 WAIT，语义与单机一致。
+func execWait(cluster *core.Cluster, c redis.Connection, cmdLine CmdLine) redis.Reply {
+	return cluster.LocalExec(c, cmdLine)
 }
 
 // execCluster 实现 CLUSTER 自省命令。

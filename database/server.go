@@ -206,6 +206,24 @@ func (server *Server) Exec(c redis.Connection, cmdLine [][]byte) (result redis.R
 		}
 	}
 
+	// 写同步约束（min-replicas-to-write）：
+	// 主节点只有在「健康副本」数量达到要求时才接受写命令。
+	// 目的：当副本全部掉线时，主节点继续写入会在主故障时丢掉这些数据；
+	// Redis 的语义是返回 NOREPLICAS 错误，由业务决定重试或降级。
+	// 注意：只约束「真正改数据」的命令（IsDataWriteCommand），
+	// 否则会误伤 INFO/REPLCONF，导致副本无法 ACK、约束永远无法满足（死锁）。
+	if role == masterRole && config.Properties.MinReplicasToWrite > 0 &&
+		IsDataWriteCommand(cmdName) &&
+		!server.HasEnoughReplicas(config.Properties.MinReplicasToWrite, config.Properties.MinReplicasMaxLag) {
+		return protocol.MakeErrReply("NOREPLICAS Not enough good replicas to write.")
+	}
+
+	// WAIT：等待至少 N 个副本确认到当前 offset（Redis 语义）。
+	// 从节点直接返回 0，主节点真正等待。
+	if cmdName == "wait" {
+		return server.execWait(cmdLine[1:])
+	}
+
 	// special commands which cannot execute within transaction
 	if cmdName == "subscribe" {
 		if len(cmdLine) < 2 {
@@ -386,6 +404,19 @@ func (server *Server) GetExpiration(dbIndex int, key string) *time.Time {
 
 // ExecMulti executes multi commands transaction Atomically and Isolated
 func (server *Server) ExecMulti(conn redis.Connection, watching map[string]uint32, cmdLines []CmdLine) redis.Reply {
+	// 事务内命令绕过了 Server.Exec 的单命令检查，这里补一次写约束：
+	// 只要事务里包含写命令，就要求当前健康副本数达标。
+	if atomic.LoadInt32(&server.role) == masterRole && config.Properties.MinReplicasToWrite > 0 {
+		for _, cmdLine := range cmdLines {
+			if len(cmdLine) == 0 || !IsDataWriteCommand(string(cmdLine[0])) {
+				continue
+			}
+			if !server.HasEnoughReplicas(config.Properties.MinReplicasToWrite, config.Properties.MinReplicasMaxLag) {
+				return protocol.MakeErrReply("NOREPLICAS Not enough good replicas to write.")
+			}
+			break
+		}
+	}
 	selectedDB, errReply := server.selectDB(conn.GetDBIndex())
 	if errReply != nil {
 		return errReply
@@ -486,13 +517,36 @@ func (server *Server) GetDBSize(dbIndex int) (int, int) {
 	return db.data.Len(), db.ttlMap.Len()
 }
 
-// startReplCron —— 用途：启动复制心跳定时任务，每 10s 检查从节点/主节点状态（超时、ACK 等）。
+// startReplCron —— 用途：启动复制相关定时任务。
+//
+// 两个独立周期：
+//   - 10s：主节点心跳(ping)、从节点超时检测（与原实现一致）；
+//   - 1s ：从节点向主节点上报 REPLCONF ACK。
+//
+// 为什么 ACK 要独立成 1s：
+//
+//	min-replicas-to-write 的「健康」判定依赖 lastAckTime；如果 ACK 也要等 10s，
+//	副本刚上线/轻微抖动就会被误判为不健康，写请求会被误拒。
 func (server *Server) startReplCron() {
 	go func(mdb *Server) {
-		ticker := time.Tick(time.Second * 10)
-		for range ticker {
-			mdb.slaveCron()
-			mdb.masterCron()
+		slowTicker := time.NewTicker(10 * time.Second)
+		ackTicker := time.NewTicker(time.Second)
+		defer slowTicker.Stop()
+		defer ackTicker.Stop()
+		for {
+			select {
+			case <-slowTicker.C:
+				mdb.slaveCron()
+				mdb.masterCron()
+			case <-ackTicker.C:
+				if mdb.slaveStatus == nil {
+					continue
+				}
+				logger.Infof("DEBUG ack ticker fired, masterConn nil? %v", mdb.slaveStatus.masterConn == nil)
+				if err := mdb.slaveStatus.sendAck2Master(); err != nil {
+					logger.Error("send replication ack failed: " + err.Error())
+				}
+			}
 		}
 	}(server)
 }

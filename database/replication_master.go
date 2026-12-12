@@ -5,12 +5,15 @@ import (
 	"fmt"
 	"io"
 	"io/ioutil"
+	"net"
 	"os"
 	"strconv"
 	"strings"
 	"sync"
+	stdatomic "sync/atomic"
 	"time"
 
+	"github.com/hdt3213/godis/config"
 	"github.com/hdt3213/godis/interface/redis"
 	"github.com/hdt3213/godis/lib/logger"
 	"github.com/hdt3213/godis/lib/sync/atomic"
@@ -59,7 +62,8 @@ const (
 type slaveClient struct {
 	conn         redis.Connection // 与 slave 的连接
 	state        uint8            // 状态机（见 slaveStateXxx）
-	offset       int64            // 已同步到的复制偏移量
+	offset       int64            // 从节点最近一次 ACK 确认到的偏移量（真实进度）
+	sentOffset   int64            // 主节点已经「发送」到的偏移量（不代表对方已确认）
 	lastAckTime  time.Time        // 最近一次 REPLCONF ACK 时间（用于心跳/超时）
 	announceIp   string           // slave 对外宣告的地址（NAT）
 	announcePort int
@@ -123,6 +127,7 @@ func (server *Server) bgSaveForReplication() {
 
 // saveForReplication does bg-save and send rdb to waiting slaves
 func (server *Server) saveForReplication() error {
+	logger.Infof("DEBUG saveForReplication enter")
 	rdbFile, err := ioutil.TempFile("", "*.rdb")
 	if err != nil {
 		return fmt.Errorf("create temp rdb failed: %v", err)
@@ -138,7 +143,9 @@ func (server *Server) saveForReplication() error {
 	server.masterStatus.aofListener = aofListener
 	server.masterStatus.mu.Unlock()
 
+	logger.Infof("DEBUG saveForReplication generating rdb")
 	err = server.persister.GenerateRDBForReplication(rdbFilename, aofListener, nil)
+	logger.Infof("DEBUG saveForReplication rdb done err=%v", err)
 	if err != nil {
 		return err
 	}
@@ -285,14 +292,28 @@ func (server *Server) masterSendUpdatesToSlave() error {
 	}
 	server.masterStatus.mu.RUnlock()
 	for slave := range onlineSlaves {
-		slaveBeginOffset := slave.offset - beginOffset
+		// 注意：这里必须用「已发送位置」sentOffset 计算差量。
+		// 如果把 slave.offset（ACK 进度）当成发送位置，在从节点 ACK 较慢时
+		// 会重复发送同一段 backlog；更糟的是会让人误以为从节点已确认。
+		slaveBeginOffset := slave.sentOffset - beginOffset
+		if slaveBeginOffset < 0 {
+			slaveBeginOffset = 0
+		}
 		_, err := slave.conn.Write(backlog[slaveBeginOffset:])
 		if err != nil {
 			logger.Errorf("send updates backlog to slave failed: %v", err)
 			server.removeSlave(slave)
 			continue
 		}
-		slave.offset = currentOffset
+		slave.sentOffset = currentOffset
+		// 立即 Flush：否则命令会滞留在带缓冲的输出里，
+		// 直到该连接下一次处理完 ACK 才被写出，造成最高 1s 的复制延迟。
+		if f, ok := slave.conn.(interface{ Flush() error }); ok {
+			if err := f.Flush(); err != nil {
+				logger.Errorf("flush replication stream to slave failed: %v", err)
+				server.removeSlave(slave)
+			}
+		}
 	}
 	return nil
 }
@@ -305,6 +326,7 @@ func (server *Server) execPSync(c redis.Connection, args [][]byte) redis.Reply {
 	}
 	server.masterStatus.mu.Lock()
 	defer server.masterStatus.mu.Unlock()
+	logger.Infof("DEBUG execPSync start, bgSaveState=%d, slaveExists=%v", server.masterStatus.bgSaveState, server.masterStatus.slaveMap[c] != nil)
 	slave := server.masterStatus.slaveMap[c]
 	if slave == nil {
 		slave = &slaveClient{
@@ -314,6 +336,7 @@ func (server *Server) execPSync(c redis.Connection, args [][]byte) redis.Reply {
 		server.masterStatus.slaveMap[c] = slave
 	}
 	if server.masterStatus.bgSaveState == bgSaveIdle {
+		logger.Infof("DEBUG execPSync idle branch")
 		slave.state = slaveStateWaitSaveEnd
 		server.masterStatus.waitSlaves[slave] = struct{}{}
 		server.bgSaveForReplication()
@@ -351,20 +374,58 @@ func (server *Server) execReplConf(c redis.Connection, args [][]byte) redis.Repl
 	if len(args)%2 != 0 {
 		return protocol.MakeSyntaxErrReply()
 	}
-	server.masterStatus.mu.RLock()
-	slave := server.masterStatus.slaveMap[c]
-	server.masterStatus.mu.RUnlock()
 	for i := 0; i < len(args); i += 2 {
 		key := strings.ToLower(string(args[i]))
 		value := string(args[i+1])
 		switch key {
 		case "ack":
+			logger.Infof("DEBUG master got ACK from %s: %s", c.Name(), value)
 			offset, err := strconv.ParseInt(value, 10, 64)
 			if err != nil {
 				return protocol.MakeErrReply("ERR value is not an integer or out of range")
 			}
-			slave.offset = offset
-			slave.lastAckTime = time.Now()
+			// 注意：更新 offset/lastAckTime 必须持写锁；原实现用 RLock 写字段，
+			// 与 Wait/健康检查的并发读构成数据竞争。
+			server.masterStatus.mu.Lock()
+			if slave := server.masterStatus.slaveMap[c]; slave != nil {
+				slave.offset = offset
+				slave.lastAckTime = time.Now()
+			}
+			server.masterStatus.mu.Unlock()
+			return &protocol.NoReply{}
+		case "listening-port", "ip-address":
+			logger.Infof("DEBUG master got REPLCONF %s %s", key, value)
+			// 副本握手时会先发送 REPLCONF listening-port / ip-address。
+			// 这个时机早于 PSYNC，因此这里要先把 slaveClient 建出来，
+			// 否则 INFO replication / 集群运维就看不到真实的服务端口（只能看到临时端口）。
+			server.masterStatus.mu.Lock()
+			slave := server.masterStatus.slaveMap[c]
+			if slave == nil {
+				slave = &slaveClient{conn: c}
+				c.SetSlave()
+				server.masterStatus.slaveMap[c] = slave
+			}
+			if key == "listening-port" {
+				if p, err := strconv.Atoi(value); err == nil {
+					slave.announcePort = p
+				}
+			} else {
+				slave.announceIp = value
+			}
+			server.masterStatus.mu.Unlock()
+			return protocol.MakeOkReply()
+		case "getack":
+			// 主节点要求副本立即回 ACK（对应 Redis 的 REPLCONF GETACK，用于 WAIT）。
+			// 必须异步：从节点接收命令流时持有 slaveStatus.mutex，
+			// 而 sendAck2Master 需要读该锁保护的 offset，同步调用会自锁。
+			go func() {
+				if server.slaveStatus == nil {
+					return
+				}
+				if err := server.slaveStatus.sendAck2Master(); err != nil {
+					logger.Error("send ack after GETACK failed: " + err.Error())
+				}
+			}()
 			return &protocol.NoReply{}
 		}
 	}
@@ -386,6 +447,13 @@ func (server *Server) setSlaveOnline(slave *slaveClient, currentOffset int64) {
 	defer server.masterStatus.mu.Unlock()
 	slave.state = slaveStateOnline
 	slave.offset = currentOffset
+	slave.sentOffset = currentOffset
+	// 刚完成全量/增量同步的副本不可能是「未 ACK」状态：
+	// 给它一个 ACK 基线时间，否则 min-replicas-to-write 会因为 lastAckTime 为零
+	// 把刚上线的副本判定为不健康，导致写请求被误拒（要等下一次 ACK 才恢复）。
+	if slave.lastAckTime.IsZero() {
+		slave.lastAckTime = time.Now()
+	}
 	server.masterStatus.onlineSlaves[slave] = struct{}{}
 }
 
@@ -483,4 +551,197 @@ func (server *Server) stopMaster() {
 	server.masterStatus.waitSlaves = make(map[*slaveClient]struct{})
 	server.masterStatus.onlineSlaves = make(map[*slaveClient]struct{})
 	server.masterStatus.bgSaveState = bgSaveIdle
+}
+
+// currentReplOffset 返回主节点当前的复制偏移量（backlog 的已写入位置）。
+// 说明：所有写命令都会经 AOF listener 追加进 backlog，因此它就是
+// 「主节点已经产生、但仍需要副本确认」的最新位置。
+func (server *Server) currentReplOffset() int64 {
+	if server.masterStatus == nil || server.masterStatus.backlog == nil {
+		return 0
+	}
+	server.masterStatus.mu.RLock()
+	defer server.masterStatus.mu.RUnlock()
+	return server.masterStatus.backlog.currentOffset
+}
+
+// execWait 实现 WAIT numreplicas timeout 命令。
+// 参数：numreplicas 期望确认的副本数；timeout 超时毫秒数（0 表示无限等待）。
+// 返回值：实际确认到当前 offset 的副本数（可能小于 numreplicas）。
+//
+// 语义细节（对齐 Redis）：
+//   - 在从节点上执行 WAIT 直接返回 0；
+//   - numreplicas <= 0 时立即返回当前已确认的副本数；
+//   - 这里只统计「在线」副本，且 offset 必须 >= 调用时刻的主节点 offset，
+//     避免刚连上、还没追平的副本被误算。
+func (server *Server) execWait(args [][]byte) redis.Reply {
+	if len(args) != 2 {
+		return protocol.MakeArgNumErrReply("wait")
+	}
+	numReplicas, err := strconv.Atoi(string(args[0]))
+	if err != nil || numReplicas < 0 {
+		return protocol.MakeErrReply("ERR value is not an integer or out of range")
+	}
+	timeoutMs, err := strconv.Atoi(string(args[1]))
+	if err != nil || timeoutMs < 0 {
+		return protocol.MakeErrReply("ERR timeout is not an integer or out of range")
+	}
+	if stdatomic.LoadInt32(&server.role) != masterRole {
+		return protocol.MakeIntReply(0)
+	}
+	if server.masterStatus == nil {
+		return protocol.MakeIntReply(0)
+	}
+	if numReplicas == 0 {
+		return protocol.MakeIntReply(int64(server.countAckedSlaves(server.currentReplOffset())))
+	}
+	return protocol.MakeIntReply(int64(server.Wait(numReplicas, timeoutMs)))
+}
+
+// Wait 实现 Redis 的 WAIT 命令语义：
+// 等待至少 numReplicas 个从节点确认到「调用时刻的主节点 offset」，超时返回已确认数。
+// timeoutMs == 0 表示一直等到满足条件。
+func (server *Server) Wait(numReplicas int, timeoutMs int) int {
+	target := server.currentReplOffset()
+	// 主动让副本立刻回 ACK，避免等下一次每秒心跳，显著降低 WAIT 的延迟。
+	server.requestAckFromSlaves()
+
+	var deadline time.Time
+	if timeoutMs > 0 {
+		deadline = time.Now().Add(time.Duration(timeoutMs) * time.Millisecond)
+	}
+	for {
+		acked := server.countAckedSlaves(target)
+		if acked >= numReplicas {
+			return acked
+		}
+		if timeoutMs > 0 && time.Now().After(deadline) {
+			return acked
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// requestAckFromSlaves 向所有在线副本发送 REPLCONF GETACK，要求它们立刻上报 ACK。
+// 直接写连接（不进 backlog）：GETACK 只是控制命令，不应计入复制数据流。
+func (server *Server) requestAckFromSlaves() {
+	if server.masterStatus == nil {
+		return
+	}
+	req := protocol.MakeMultiBulkReply(utils.ToCmdLine("REPLCONF", "GETACK", "*"))
+	server.masterStatus.mu.RLock()
+	conns := make([]redis.Connection, 0, len(server.masterStatus.onlineSlaves))
+	for slave := range server.masterStatus.onlineSlaves {
+		conns = append(conns, slave.conn)
+	}
+	server.masterStatus.mu.RUnlock()
+	for _, c := range conns {
+		if _, err := c.Write(req.ToBytes()); err != nil {
+			continue
+		}
+		// 主节点连接上的输出是带缓冲的，必须显式 Flush 才会真正发给副本。
+		if f, ok := c.(interface{ Flush() error }); ok {
+			_ = f.Flush()
+		}
+	}
+}
+
+// countAckedSlaves 统计已确认到 target offset 的在线从节点数。
+func (server *Server) countAckedSlaves(target int64) int {
+	server.masterStatus.mu.RLock()
+	defer server.masterStatus.mu.RUnlock()
+	n := 0
+	for slave := range server.masterStatus.onlineSlaves {
+		if slave.offset >= target {
+			n++
+		}
+	}
+	return n
+}
+
+// HasEnoughReplicas 判断「健康副本」数量是否达到 min。
+// 健康 = 在线且最近一次 ACK 距今不超过 maxLagSec 秒（maxLagSec<=0 表示不检查延迟）。
+func (server *Server) HasEnoughReplicas(min int, maxLagSec int) bool {
+	if min <= 0 {
+		return true
+	}
+	// 没有初始化复制状态（例如测试里的裸 Server）时，无法证明副本达标，
+	// 保守地按「不满足」处理，避免误放行写入。
+	if server.masterStatus == nil {
+		return false
+	}
+	server.masterStatus.mu.RLock()
+	defer server.masterStatus.mu.RUnlock()
+	count := 0
+	now := time.Now()
+	for slave := range server.masterStatus.onlineSlaves {
+		if maxLagSec > 0 && now.Sub(slave.lastAckTime) > time.Duration(maxLagSec)*time.Second {
+			continue
+		}
+		count++
+		if count >= min {
+			return true
+		}
+	}
+	return false
+}
+
+// ReplicationInfo 生成 INFO replication 段。
+//
+// 字段对齐 Redis 的习惯命名，方便现有监控直接采集：
+//   - role: master / slave
+//   - connected_slaves: 当前在线副本数
+//   - slaveN: ip/port/state/offset/lag（每个在线副本一行）
+//   - master_repl_offset: 主节点当前复制偏移量
+//   - min_replicas_to_write / min_replicas_max_lag: 写约束配置，便于核对
+func (server *Server) ReplicationInfo() []byte {
+	var sb strings.Builder
+	sb.WriteString("# Replication\r\n")
+	if stdatomic.LoadInt32(&server.role) == slaveRole {
+		sb.WriteString("role:slave\r\n")
+	} else {
+		sb.WriteString("role:master\r\n")
+	}
+	if server.masterStatus == nil {
+		sb.WriteString("connected_slaves:0\r\n")
+		sb.WriteString("master_repl_offset:0\r\n")
+	} else {
+		server.masterStatus.mu.RLock()
+		sb.WriteString(fmt.Sprintf("connected_slaves:%d\r\n", len(server.masterStatus.onlineSlaves)))
+		idx := 0
+		now := time.Now()
+		for slave := range server.masterStatus.onlineSlaves {
+			ip := slave.announceIp
+			port := slave.announcePort
+			if ip == "" && slave.conn != nil {
+				// 没配置 announce 地址时，用 TCP 对端地址代替，方便运维定位。
+				if host, portStr, err := net.SplitHostPort(slave.conn.RemoteAddr()); err == nil {
+					ip = host
+					if p, err := strconv.Atoi(portStr); err == nil {
+						port = p
+					}
+				}
+			}
+			if ip == "" {
+				ip = "-"
+			}
+			lag := int64(-1)
+			if !slave.lastAckTime.IsZero() {
+				lag = int64(now.Sub(slave.lastAckTime) / time.Second)
+			}
+			sb.WriteString(fmt.Sprintf(
+				"slave%d:ip=%s,port=%d,state=online,offset=%d,lag=%d\r\n",
+				idx, ip, port, slave.offset, lag))
+			idx++
+		}
+		offset := int64(0)
+		if server.masterStatus.backlog != nil {
+			offset = server.masterStatus.backlog.currentOffset
+		}
+		sb.WriteString(fmt.Sprintf("master_repl_offset:%d\r\n", offset))
+		server.masterStatus.mu.RUnlock()
+	}
+	sb.WriteString(fmt.Sprintf("min_replicas_to_write:%d\r\n", config.Properties.MinReplicasToWrite))
+	sb.WriteString(fmt.Sprintf("min_replicas_max_lag:%d\r\n", config.Properties.MinReplicasMaxLag))
+	return []byte(sb.String())
 }

@@ -101,6 +101,29 @@ func IsWriteCommand(name string) bool {
 	return cmd.flags&flagReadOnly == 0
 }
 
+// IsDataWriteCommand 判断命令是否「真的会修改数据」。
+//
+// 与 IsWriteCommand 的差别：
+//   - 特殊命令（flagSpecial）默认不算写命令，因为其中大部分是 INFO/AUTH/REPLCONF
+//     这类元命令；只有 FLUSHALL/FLUSHDB 确实修改数据，单独放行。
+//   - 这样 min-replicas-to-write 之类的「写约束」就不会误伤 INFO/REPLCONF，
+//     否则副本无法 ACK、监控无法读取，反而把集群拖死。
+func IsDataWriteCommand(name string) bool {
+	name = strings.ToLower(name)
+	cmd := cmdTable[name]
+	if cmd == nil {
+		return false
+	}
+	if cmd.flags&flagSpecial != 0 {
+		switch name {
+		case "flushall", "flushdb":
+			return true
+		}
+		return false
+	}
+	return cmd.flags&flagReadOnly == 0
+}
+
 func (cmd *command) toDescReply() redis.Reply {
 	args := make([]redis.Reply, 0, 6)
 	args = append(args,

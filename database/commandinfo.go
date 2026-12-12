@@ -114,6 +114,8 @@ func init() {
 		attachCommandExtra([]string{redisFlagAdmin, redisFlagNoScript}, 0, 0, 0)
 	registerSpecialCommand("BgSave", 1, 0).
 		attachCommandExtra([]string{redisFlagAdmin, redisFlagNoScript}, 0, 0, 0)
+	registerSpecialCommand("Wait", 3, flagReadOnly).
+		attachCommandExtra([]string{redisFlagNoScript}, 0, 0, 0)
 	registerSpecialCommand("Select", 2, 0).
 		attachCommandExtra([]string{redisFlagLoading, redisFlagFast}, 0, 0, 0)
 	registerSpecialCommand("ReplConf", -1, 0).

@@ -465,12 +465,27 @@ func (server *Server) slaveCron() {
 	}
 }
 
-// Send a REPLCONF ACK command to the master to inform it about the current processed offset
+// sendAck2Master 向主节点上报当前已应用的复制偏移量（REPLCONF ACK）。
+//
+// 并发说明：
+//   - 接收主节点命令流的 goroutine 会在持有 mutex 的情况下更新 replOffset；
+//   - 心跳/WAIT 触发的 ACK 可能来自其它 goroutine。
+//
+// 因此这里先短暂持锁取出 masterConn 与 offset 的快照，再在锁外做网络写，
+// 避免「持锁做 IO」阻塞复制主循环。
 func (repl *slaveStatus) sendAck2Master() error {
+	repl.mutex.Lock()
+	conn := repl.masterConn
+	offset := repl.replOffset
+	repl.mutex.Unlock()
+	if conn == nil {
+		return nil
+	}
 	psyncCmdLine := utils.ToCmdLine("REPLCONF", "ACK",
-		strconv.FormatInt(repl.replOffset, 10))
+		strconv.FormatInt(offset, 10))
 	psyncReq := protocol.MakeMultiBulkReply(psyncCmdLine)
-	_, err := repl.masterConn.Write(psyncReq.ToBytes())
+	logger.Infof("DEBUG slave sending ACK offset=%d", offset)
+	_, err := conn.Write(psyncReq.ToBytes())
 	// logger.Info("send ack to master")
 	return err
 }
