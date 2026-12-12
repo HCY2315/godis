@@ -4,6 +4,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hdt3213/godis/cluster/raft"
 	"github.com/hdt3213/godis/lib/utils"
@@ -109,5 +110,31 @@ func TestAskIgnoredInProxyMode(t *testing.T) {
 	reply := src.Exec(connection.NewFakeConn(), utils.ToCmdLine("set", "4", "v"))
 	if e, ok := reply.(protocol.ErrorReply); ok {
 		t.Fatalf("proxy mode should not return ASK, got %s", e.Error())
+	}
+}
+
+// TestDropSlotWithKeysNoDeadlock 回归：dropSlot 不能在持有 slot.mu 时执行 DEL，
+// 否则 delete 回调会再次抢同一把锁，导致迁移结束阶段死锁。
+func TestDropSlotWithKeysNoDeadlock(t *testing.T) {
+	RegisterDefaultCmd("set")
+	nodes := MakeTestCluster([]string{"1"})
+	node := nodes["1"]
+	c := connection.NewFakeConn()
+	if reply := node.Exec(c, utils.ToCmdLine("set", "4", "v")); protocol.IsErrorReply(reply) {
+		t.Fatalf("set failed: %s", reply.ToBytes())
+	}
+	slot := node.GetSlot("4")
+	done := make(chan struct{})
+	go func() {
+		node.dropSlot(slot)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("dropSlot deadlocked while deleting keys")
+	}
+	if _, ok := node.db.GetEntity(0, "4"); ok {
+		t.Fatal("key should be removed by dropSlot")
 	}
 }

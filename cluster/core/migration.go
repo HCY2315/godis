@@ -199,13 +199,23 @@ func (cluster *Cluster) dropSlot(index uint32) {
 	if slot == nil {
 		return
 	}
-	slot.mu.Lock()
-	defer slot.mu.Unlock()
-	c := connection.NewFakeConn()
+	// 不能在持有 slot.mu 的情况下执行 DEL：
+	// DEL 会触发 injectDeleteCallback，而回调也要拿同一把 slot.mu，
+	// 形成自死锁（迁移完成、slot 里还有数据时必现）。
+	// 这里先拷贝 key 列表，再在锁外删除。
+	slot.mu.RLock()
+	keys := make([]string, 0, slot.keys.Len())
 	slot.keys.ForEach(func(key string) bool {
-		cluster.LocalExec(c, utils.ToCmdLine("del", key))
+		keys = append(keys, key)
 		return true
 	})
+	slot.mu.RUnlock()
+
+	c := connection.NewFakeConn()
+	for _, key := range keys {
+		cluster.LocalExec(c, utils.ToCmdLine("del", key))
+	}
+
 	cluster.slotsManager.mu.Lock()
 	delete(cluster.slotsManager.slots, index)
 	cluster.slotsManager.mu.Unlock()
