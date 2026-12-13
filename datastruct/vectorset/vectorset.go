@@ -39,7 +39,8 @@ const (
 	parallelSearchThreshold = 2000
 	// maxSearchWorkers —— 单次检索的并行度上限，避免高 QPS 下 goroutine 爆炸。
 	maxSearchWorkers = 16
-	// hnswThreshold —— 元素数达到该值后构建 HNSW；低于一半时回退 Flat。
+	// hnswThreshold —— 元素数达到该值后改用 HNSW 检索。
+	// 图从第一个元素起就在增量维护，越过阈值时不会产生构图停顿。
 	hnswThreshold = 2000
 )
 
@@ -64,7 +65,8 @@ type Set struct {
 	mu    sync.RWMutex
 	dim   int
 	items map[string]*Entry
-	// index 为 nil 时走 Flat；元素数达到阈值后构建 HNSW。
+	// index 从第一个元素起就增量维护；元素数达到阈值后才用于检索。
+	// 这样做是为了把构图成本摊到每次写，避免“第 2000 个元素写入时卡住几十秒”。
 	index *hnsw
 }
 
@@ -73,7 +75,15 @@ func New(dim int) *Set {
 	return &Set{
 		dim:   dim,
 		items: make(map[string]*Entry),
+		index: newHNSW(dim),
 	}
+}
+
+// usingHNSW —— 当前检索是否走 HNSW（供测试与诊断使用）。
+func (s *Set) usingHNSW() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.index != nil && len(s.items) >= hnswThreshold
 }
 
 // Dim —— 返回向量维度。
@@ -126,21 +136,17 @@ func (s *Set) Add(element string, vector []float32, meta []byte) (created bool, 
 	_, exists := s.items[element]
 	s.items[element] = entry
 
-	if s.index != nil {
-		// 覆盖已有元素时，不原地改图（会破坏已有邻居的距离假设），
-		// 而是把旧节点标记删除、再插入新节点。旧向量的节点仍可被遍历，
-		// 但不会出现在结果里。
-		if exists {
-			if s.index.tombstone(element) {
-				s.index.tombstones++
-			}
+	// 覆盖已有元素时，不原地改图（会破坏已有邻居的距离假设），
+	// 而是把旧节点标记删除、再插入新节点。旧向量的节点仍可被遍历，
+	// 但不会出现在结果里。
+	if exists {
+		if s.index.tombstone(element) {
+			s.index.tombstones++
 		}
-		s.index.insert(entry)
-		if s.index.tombstones > 2*len(s.items)+1024 {
-			s.rebuildIndexLocked()
-		}
-	} else if len(s.items) >= hnswThreshold {
-		// 首次越过阈值：一次性把所有元素建成图，之后增量插入。
+	}
+	s.index.insert(entry)
+	// 墓碑太多会稀释候选质量；阈值设得比较宽松，避免频繁重建大图。
+	if s.index.tombstones > 4*len(s.items)+4096 {
 		s.rebuildIndexLocked()
 	}
 	return !exists, nil
@@ -157,16 +163,13 @@ func (s *Set) Remove(element string) bool {
 		return false
 	}
 	delete(s.items, element)
-	if s.index != nil {
-		if s.index.tombstone(element) {
-			s.index.tombstones++
-		}
-		if len(s.items) < hnswThreshold/2 {
-			// 回退 Flat：小集合不需要图，顺便释放索引内存。
-			s.index = nil
-		} else if s.index.tombstones > 2*len(s.items)+1024 {
-			s.rebuildIndexLocked()
-		}
+	if s.index.tombstone(element) {
+		s.index.tombstones++
+	}
+	// 删除到很小时仍保留图：下次增长不需要重新构图。
+	// 只有墓碑占比过高时才重建，避免惰性删除让内存无限增长。
+	if s.index.tombstones > 4*len(s.items)+4096 {
+		s.rebuildIndexLocked()
 	}
 	return true
 }
@@ -212,8 +215,10 @@ func (s *Set) Entries() []*Entry {
 //     因此高选择性 FILTER 建议客户端用更大的 KNN 做二次筛选。
 //
 // 路径选择：
-//   - 未构建索引（小集合）：Flat，可并行分块；
-//   - 已构建索引（>= hnswThreshold）：HNSW，复杂度约 O(log n)，与集合大小弱相关。
+//   - 元素数 < hnswThreshold：Flat，小集合精确且并行后延迟更低；
+//   - 元素数 >= hnswThreshold：HNSW，复杂度约 O(log n)，与集合大小弱相关。
+//
+// 图始终在后台增量维护，阈值只决定“用不用”，不触发一次性构图。
 func (s *Set) Search(query []float32, k int, filter func(*Entry) bool) ([]Result, error) {
 	if len(query) != s.dim {
 		return nil, errors.New("query vector dimension mismatch")
@@ -232,7 +237,7 @@ func (s *Set) Search(query []float32, k int, filter func(*Entry) bool) ([]Result
 	}
 
 	s.mu.RLock()
-	if s.index != nil {
+	if s.index != nil && len(s.items) >= hnswThreshold {
 		// 防止 KNN 大于元素总数；HNSW 内部会按 k 预分配结果切片。
 		if k > len(s.items) {
 			k = len(s.items)

@@ -217,8 +217,8 @@ func TestHNSWRecall(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if set.index == nil {
-		t.Fatal("index should be built after threshold")
+	if !set.usingHNSW() {
+		t.Fatal("search should use HNSW after threshold")
 	}
 
 	hit, total := 0, 0
@@ -267,8 +267,8 @@ func TestHNSWDeleteOverwriteAndFallback(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if set.index == nil {
-		t.Fatal("index should be built")
+	if !set.usingHNSW() {
+		t.Fatal("search should use HNSW")
 	}
 
 	// 删除后不能出现在结果里
@@ -314,12 +314,12 @@ func TestHNSWDeleteOverwriteAndFallback(t *testing.T) {
 		}
 	}
 
-	// 删除到阈值一半以下，应回退 Flat 并释放图
+	// 删除到阈值以下，检索应回退 Flat（图保留，便于再次增长）
 	for i := 0; i < 1300; i++ {
 		set.Remove(fmt.Sprintf("e%d", i))
 	}
-	if set.index != nil {
-		t.Fatalf("index should fall back to flat, live=%d", set.Len())
+	if set.usingHNSW() {
+		t.Fatalf("search should fall back to flat, live=%d", set.Len())
 	}
 	if _, err := set.Search(newVec, 3, nil); err != nil {
 		t.Fatalf("flat fallback search failed: %v", err)
