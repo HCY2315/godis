@@ -57,7 +57,7 @@ VINFO key                                         # dim/count/index/metric
 检索策略：
 
 - 元素数 < 2000：Flat 精确检索，小集合延迟更低；
-- 元素数 ≥ 2000：HNSW（M=16、efConstruction=32、efSearch=48）；
+- 元素数 ≥ 2000：HNSW（M=16、efConstruction=32、efSearch=96）；
 - 图从第一个元素起增量维护，越过阈值时不会出现一次性构图停顿；
 - 删除是惰性墓碑，墓碑过多时重建；图不持久化，加载时按元素重建。
 
