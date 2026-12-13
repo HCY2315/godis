@@ -86,6 +86,15 @@ func (s *Set) usingHNSW() bool {
 	return s.index != nil && len(s.items) >= hnswThreshold
 }
 
+// newFlatOnly —— 只维护元素、不构图，供 Flat 基准测试使用。
+// 生产路径不会用它；它保证 BenchmarkSearchFlat 测到的是纯 Flat 成本。
+func newFlatOnly(dim int) *Set {
+	return &Set{
+		dim:   dim,
+		items: make(map[string]*Entry),
+	}
+}
+
 // Dim —— 返回向量维度。
 func (s *Set) Dim() int {
 	s.mu.RLock()
@@ -136,18 +145,20 @@ func (s *Set) Add(element string, vector []float32, meta []byte) (created bool, 
 	_, exists := s.items[element]
 	s.items[element] = entry
 
-	// 覆盖已有元素时，不原地改图（会破坏已有邻居的距离假设），
-	// 而是把旧节点标记删除、再插入新节点。旧向量的节点仍可被遍历，
-	// 但不会出现在结果里。
-	if exists {
-		if s.index.tombstone(element) {
-			s.index.tombstones++
+	if s.index != nil {
+		// 覆盖已有元素时，不原地改图（会破坏已有邻居的距离假设），
+		// 而是把旧节点标记删除、再插入新节点。旧向量的节点仍可被遍历，
+		// 但不会出现在结果里。
+		if exists {
+			if s.index.tombstone(element) {
+				s.index.tombstones++
+			}
 		}
-	}
-	s.index.insert(entry)
-	// 墓碑太多会稀释候选质量；阈值设得比较宽松，避免频繁重建大图。
-	if s.index.tombstones > 4*len(s.items)+4096 {
-		s.rebuildIndexLocked()
+		s.index.insert(entry)
+		// 墓碑太多会稀释候选质量；阈值设得比较宽松，避免频繁重建大图。
+		if s.index.tombstones > 4*len(s.items)+4096 {
+			s.rebuildIndexLocked()
+		}
 	}
 	return !exists, nil
 }
@@ -163,13 +174,15 @@ func (s *Set) Remove(element string) bool {
 		return false
 	}
 	delete(s.items, element)
-	if s.index.tombstone(element) {
-		s.index.tombstones++
-	}
-	// 删除到很小时仍保留图：下次增长不需要重新构图。
-	// 只有墓碑占比过高时才重建，避免惰性删除让内存无限增长。
-	if s.index.tombstones > 4*len(s.items)+4096 {
-		s.rebuildIndexLocked()
+	if s.index != nil {
+		if s.index.tombstone(element) {
+			s.index.tombstones++
+		}
+		// 删除到很小时仍保留图：下次增长不需要重新构图。
+		// 只有墓碑占比过高时才重建，避免惰性删除让内存无限增长。
+		if s.index.tombstones > 4*len(s.items)+4096 {
+			s.rebuildIndexLocked()
+		}
 	}
 	return true
 }

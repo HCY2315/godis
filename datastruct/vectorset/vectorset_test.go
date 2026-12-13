@@ -165,7 +165,7 @@ func BenchmarkSearchFlat(b *testing.B) {
 		for _, dim := range []int{128, 768} {
 			b.Run(fmt.Sprintf("n=%d/dim=%d", size, dim), func(b *testing.B) {
 				rnd := rand.New(rand.NewSource(42))
-				set := New(dim)
+				set := newFlatOnly(dim)
 				for i := 0; i < size; i++ {
 					if _, err := set.Add(fmt.Sprintf("e%d", i), randomVector(rnd, dim), nil); err != nil {
 						b.Fatal(err)
