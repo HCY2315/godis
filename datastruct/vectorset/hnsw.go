@@ -20,10 +20,10 @@
 package vectorset
 
 import (
-	"container/heap"
 	"math"
 	"math/rand"
 	"sort"
+	"sync"
 )
 
 const (
@@ -159,26 +159,36 @@ func (h *hnsw) greedy(ep int32, query []float32, qNorm float64, level int) int32
 }
 
 // searchLayer —— 在指定层做 beam search（ef 为候选队列大小），返回候选集合。
+//
+// 这里不用 container/heap：
+//   - heap.Interface 会把 pair 装箱成 interface{}，每轮 push/pop 都产生分配；
+//   - 距离计算的成本很高，堆操作的额外分配会显著拉高 p99。
+//
+// 手写两个二叉堆（min 取最近候选、max 保留 ef 个结果），配合对象池化的
+// visited 位图，把单次查询的分配压到接近 0。
 func (h *hnsw) searchLayer(query []float32, qNorm float64, eps []int32, ef int, level int) []pair {
-	visited := make(map[int32]struct{}, ef*2)
-	candidates := &pairMinHeap{}
-	results := &pairMaxHeap{}
+	visit := visitedPool.Get().(*visitTable)
+	visit.reset(len(h.nodes))
+	defer visitedPool.Put(visit)
+
+	candidates := make([]pair, 0, ef*2)
+	results := make([]pair, 0, ef+1)
 
 	for _, e := range eps {
-		if _, ok := visited[e]; ok {
+		if !visit.visit(e) {
 			continue
 		}
-		visited[e] = struct{}{}
 		d := h.distance(e, query, qNorm)
-		heap.Push(candidates, pair{idx: e, dist: d})
-		heap.Push(results, pair{idx: e, dist: d})
+		candidates = pushMin(candidates, pair{idx: e, dist: d})
+		results = pushMax(results, pair{idx: e, dist: d})
 	}
 
-	for candidates.Len() > 0 {
-		c := heap.Pop(candidates).(pair)
-		worst := (*results)[0].dist
+	for len(candidates) > 0 {
+		var c pair
+		candidates, c = popMin(candidates)
+		worst := results[0].dist
 		// 最近的候选都比当前结果集最差项还远，说明不可能再改进。
-		if results.Len() >= ef && c.dist > worst {
+		if len(results) >= ef && c.dist > worst {
 			break
 		}
 		node := h.nodes[c.idx]
@@ -186,23 +196,22 @@ func (h *hnsw) searchLayer(query []float32, qNorm float64, eps []int32, ef int, 
 			continue
 		}
 		for _, nb := range node.neighbors[level] {
-			if _, ok := visited[nb]; ok {
+			if !visit.visit(nb) {
 				continue
 			}
-			visited[nb] = struct{}{}
 			d := h.distance(nb, query, qNorm)
-			if results.Len() < ef || d < (*results)[0].dist {
-				heap.Push(candidates, pair{idx: nb, dist: d})
-				heap.Push(results, pair{idx: nb, dist: d})
-				if results.Len() > ef {
-					heap.Pop(results)
+			if len(results) < ef || d < results[0].dist {
+				candidates = pushMin(candidates, pair{idx: nb, dist: d})
+				results = pushMax(results, pair{idx: nb, dist: d})
+				if len(results) > ef {
+					results, _ = popMax(results)
 				}
 			}
 		}
 	}
 
-	out := make([]pair, results.Len())
-	copy(out, *results)
+	out := make([]pair, len(results))
+	copy(out, results)
 	return out
 }
 
@@ -365,32 +374,126 @@ func pairIndexes(candidates []pair) []int32 {
 	return out
 }
 
-// ---- 候选队列 ----
+// ---- 手写二叉堆 ----
 
-type pairMinHeap []pair
-
-func (h pairMinHeap) Len() int            { return len(h) }
-func (h pairMinHeap) Less(i, j int) bool  { return h[i].dist < h[j].dist }
-func (h pairMinHeap) Swap(i, j int)       { h[i], h[j] = h[j], h[i] }
-func (h *pairMinHeap) Push(x interface{}) { *h = append(*h, x.(pair)) }
-func (h *pairMinHeap) Pop() interface{} {
-	old := *h
-	n := len(old)
-	x := old[n-1]
-	*h = old[:n-1]
-	return x
+// pushMin —— 最小堆插入（堆顶是当前最近候选）。
+func pushMin(h []pair, x pair) []pair {
+	h = append(h, x)
+	i := len(h) - 1
+	for i > 0 {
+		parent := (i - 1) / 2
+		if h[parent].dist <= h[i].dist {
+			break
+		}
+		h[parent], h[i] = h[i], h[parent]
+		i = parent
+	}
+	return h
 }
 
-type pairMaxHeap []pair
+// popMin —— 弹出最小堆堆顶。
+func popMin(h []pair) ([]pair, pair) {
+	x := h[0]
+	n := len(h) - 1
+	h[0] = h[n]
+	h = h[:n]
+	i := 0
+	for {
+		left := i*2 + 1
+		if left >= n {
+			break
+		}
+		smallest := left
+		right := left + 1
+		if right < n && h[right].dist < h[left].dist {
+			smallest = right
+		}
+		if h[i].dist <= h[smallest].dist {
+			break
+		}
+		h[i], h[smallest] = h[smallest], h[i]
+		i = smallest
+	}
+	return h, x
+}
 
-func (h pairMaxHeap) Len() int            { return len(h) }
-func (h pairMaxHeap) Less(i, j int) bool  { return h[i].dist > h[j].dist }
-func (h pairMaxHeap) Swap(i, j int)       { h[i], h[j] = h[j], h[i] }
-func (h *pairMaxHeap) Push(x interface{}) { *h = append(*h, x.(pair)) }
-func (h *pairMaxHeap) Pop() interface{} {
-	old := *h
-	n := len(old)
-	x := old[n-1]
-	*h = old[:n-1]
-	return x
+// pushMax —— 最大堆插入（堆顶是当前最差结果）。
+func pushMax(h []pair, x pair) []pair {
+	h = append(h, x)
+	i := len(h) - 1
+	for i > 0 {
+		parent := (i - 1) / 2
+		if h[parent].dist >= h[i].dist {
+			break
+		}
+		h[parent], h[i] = h[i], h[parent]
+		i = parent
+	}
+	return h
+}
+
+// popMax —— 弹出最大堆堆顶。
+func popMax(h []pair) ([]pair, pair) {
+	x := h[0]
+	n := len(h) - 1
+	h[0] = h[n]
+	h = h[:n]
+	i := 0
+	for {
+		left := i*2 + 1
+		if left >= n {
+			break
+		}
+		largest := left
+		right := left + 1
+		if right < n && h[right].dist > h[left].dist {
+			largest = right
+		}
+		if h[i].dist >= h[largest].dist {
+			break
+		}
+		h[i], h[largest] = h[largest], h[i]
+		i = largest
+	}
+	return h, x
+}
+
+// ---- visited 位图 ----
+
+// visitTable 用「代际标记」代替 map[int32]struct{}：
+//   - 每次 searchLayer 把 gen+1，访问时写入 gen；
+//   - 判断是否访问过只需比较 stamp[i] == gen，O(1) 且无哈希开销；
+//   - 通过 sync.Pool 复用，避免每次查询分配 O(n) 的分片。
+type visitTable struct {
+	stamp []uint32
+	gen   uint32
+}
+
+var visitedPool = sync.Pool{
+	New: func() interface{} { return &visitTable{} },
+}
+
+// reset —— 保证 stamp 覆盖 n 个节点，并切换到新一代。
+func (v *visitTable) reset(n int) {
+	if cap(v.stamp) < n {
+		v.stamp = make([]uint32, n)
+	} else {
+		v.stamp = v.stamp[:n]
+	}
+	v.gen++
+	if v.gen == 0 { // 溢出：清零后从 1 开始
+		for i := range v.stamp {
+			v.stamp[i] = 0
+		}
+		v.gen = 1
+	}
+}
+
+// visit —— 标记并返回是否是第一次访问。
+func (v *visitTable) visit(idx int32) bool {
+	if v.stamp[idx] == v.gen {
+		return false
+	}
+	v.stamp[idx] = v.gen
+	return true
 }
