@@ -42,6 +42,12 @@ func TestAddAndSearch(t *testing.T) {
 	if results[0].Score < results[1].Score {
 		t.Fatalf("results not sorted: %+v", results)
 	}
+
+	// 超大 KNN 不能导致按 k 预分配内存，应自动收敛到元素总数
+	results, err = set.Search([]float32{0.9, 0.1, 0}, 1<<30, nil)
+	if err != nil || len(results) != 3 {
+		t.Fatalf("oversized k: len=%d err=%v", len(results), err)
+	}
 }
 
 func TestUpdateAndRemove(t *testing.T) {

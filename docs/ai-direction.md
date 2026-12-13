@@ -39,6 +39,9 @@ VSEARCH key <q1,q2,...> KNN <k> [EF <n>] \
 VINFO key                                         # dim/count/index/metric
 ```
 
+`VSEARCH` 默认返回元素名数组；加 `WITHSCORES` 返回 `element, score` 扁平数组，
+分数为余弦相似度（越大越相似）。
+
 实现位置：
 
 | 部分 | 文件 |
@@ -65,7 +68,9 @@ VINFO key                                         # dim/count/index/metric
 - `FILTER` 目前对每个候选解析一次 META JSON，适合低基数标签过滤，
   复杂条件应在客户端做二次过滤；
 - 只支持 cosine，L2/IP 在 HNSW 阶段一起补；
-- RDB 里向量集合是带 magic 的 string，Redis 原生工具读出来是字符串（非向量）。
+- RDB 里向量集合是带 magic 的 string，Redis 原生工具读出来是字符串（非向量）；
+- AOF 重写/RDB 目前把整个集合编码成一条 `VADDM`/一个 string，超大集合
+  （>10 万元素）会产生很大的单条命令，P0 先接受，HNSW 阶段再改成分块。
 
 HNSW 阶段目标：10 万 × 768 维 Top-10 p99 < 10ms，召回率 ≥ 0.95（对比 Flat）。
 

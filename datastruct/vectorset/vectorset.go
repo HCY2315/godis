@@ -252,6 +252,10 @@ func (s *Set) Search(query []float32, k int, filter func(*Entry) bool) ([]Result
 
 // searchChunk —— 计算一个分块的 top-k，结果不保证有序。
 func searchChunk(items []*Entry, query []float32, queryNorm float64, k int, filter func(*Entry) bool) resultHeap {
+	// 分块可能比 k 小；不收敛会按 k 预分配超大切片。
+	if k > len(items) {
+		k = len(items)
+	}
 	h := make(resultHeap, 0, k+1)
 	for _, e := range items {
 		if filter != nil && !filter(e) {

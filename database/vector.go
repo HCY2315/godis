@@ -295,17 +295,10 @@ func execVSearch(db *DB, args [][]byte) redis.Reply {
 	if errReply != nil {
 		return errReply
 	}
-	if set == nil {
-		return protocol.MakeEmptyMultiBulkReply()
-	}
 
 	query, err := parseVectorArg(args[1])
 	if err != nil {
 		return protocol.MakeErrReply("ERR invalid vector: " + err.Error())
-	}
-	if len(query) != set.Dim() {
-		return protocol.MakeErrReply(fmt.Sprintf(
-			"ERR vector dimension mismatch: expect %d, got %d", set.Dim(), len(query)))
 	}
 
 	k := -1
