@@ -80,27 +80,53 @@ func (s *GnetServer) OnClose(c gnet.Conn, err error) (action gnet.Action) {
 	return
 }
 
-// OnTraffic —— 事件：socket 有数据可读（对应 epoll 的 EPOLLIN）。
-// 这是 gnet 版一次请求周期的落点：解析 → 执行 → 写回，全程同步、无 channel。
-// 对比 std 版的 Handle：这里没有 for 循环，每批数据触发一次。
+// OnTraffic —— 事件：socket 有数据可读。
+//
+// 与旧实现的区别：
+//   - 旧实现每次 OnTraffic 只解析一条命令，gnet 下 pipeline 会“只回一条”；
+//   - 现在先 Peek 出当前全部缓冲，解析尽可能多的**完整**命令，
+//     按完整命令边界 Discard，最后把整批回复一次 Write。
+//
+// 半条命令（TCP 拆包）不会被消费，保留到下一次 OnTraffic。
 func (s *GnetServer) OnTraffic(c gnet.Conn) (action gnet.Action) {
-	// 取回 OnOpen 时挂上的业务连接
 	conn := c.Context().(redis.Connection)
-	// 【解析阶段】直接从 gnet.Conn 读并解析出命令参数
-	cmdLine, err := parser.ParseV2(c)
-	if err != nil {
-		logger.Infof("parse command line failed: %v", err)
-		return gnet.Close
-	}
-	if len(cmdLine) == 0 {
+
+	buffered := c.InboundBuffered()
+	if buffered <= 0 {
 		return gnet.None
 	}
-	// 【执行阶段】交给存储引擎
-	result := s.db.Exec(conn, cmdLine)
-	// 【回复阶段】写回；gnet 内部会处理写缓冲与可写事件
-	buffer := result.ToBytes()
-	if len(buffer) > 0 {
-		c.Write(buffer)
+	data, err := c.Peek(buffered)
+	if err != nil {
+		logger.Errorf("gnet peek failed: %v", err)
+		return gnet.Close
+	}
+	cmds, consumed, err := parser.ParseCommands(data)
+	if err != nil {
+		logger.Errorf("gnet parse command line failed: %v", err)
+		return gnet.Close
+	}
+	if consumed > 0 {
+		_, _ = c.Discard(consumed)
+	}
+	if len(cmds) == 0 {
+		// 数据不完整，等待下一次事件。
+		return gnet.None
+	}
+
+	// 执行整批命令，回复先合并到 out，最后只 Write 一次。
+	out := make([]byte, 0, 128)
+	for _, cmdLine := range cmds {
+		result := s.db.Exec(conn, cmdLine)
+		if result == nil {
+			continue
+		}
+		out = append(out, result.ToBytes()...)
+	}
+	if len(out) > 0 {
+		if _, err := c.Write(out); err != nil {
+			logger.Errorf("gnet write failed: %v", err)
+			return gnet.Close
+		}
 	}
 	return gnet.None
 }

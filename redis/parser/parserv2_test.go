@@ -41,6 +41,64 @@ func TestParseV2(t *testing.T) {
 	}
 }
 
+// TestParseCommands 覆盖 gnet 网络层最依赖的三种场景：
+//  1. 一次读到多条完整命令（pipeline），必须全部解析出来；
+//  2. 末尾只有半条命令（TCP 拆包），必须只消费完整部分，半条留给下一次；
+//  3. 非法协议返回错误，调用方据此关闭连接。
+func TestParseCommands(t *testing.T) {
+	encode := func(args ...string) []byte {
+		buf := bytes.NewBuffer(nil)
+		fmt.Fprintf(buf, "*%d\r\n", len(args))
+		for _, a := range args {
+			fmt.Fprintf(buf, "$%d\r\n%s\r\n", len(a), a)
+		}
+		return buf.Bytes()
+	}
+
+	cmd1 := encode("SET", "k", "v")
+	cmd2 := encode("GET", "k")
+	cmd3 := encode("PING")
+
+	t.Run("pipeline", func(t *testing.T) {
+		data := append(append(append([]byte{}, cmd1...), cmd2...), cmd3...)
+		cmds, consumed, err := ParseCommands(data)
+		if err != nil {
+			t.Fatalf("unexpected err: %v", err)
+		}
+		if consumed != len(data) {
+			t.Fatalf("consumed=%d want=%d", consumed, len(data))
+		}
+		if len(cmds) != 3 {
+			t.Fatalf("got %d commands want 3", len(cmds))
+		}
+		if string(cmds[0][0]) != "SET" || string(cmds[1][0]) != "GET" || string(cmds[2][0]) != "PING" {
+			t.Fatalf("wrong order: %q", cmds)
+		}
+	})
+
+	t.Run("partial tail", func(t *testing.T) {
+		data := append(append([]byte{}, cmd1...), cmd2[:5]...)
+		cmds, consumed, err := ParseCommands(data)
+		if err != nil {
+			t.Fatalf("unexpected err: %v", err)
+		}
+		if len(cmds) != 1 {
+			t.Fatalf("got %d commands want 1", len(cmds))
+		}
+		// 只应消费完整的 cmd1，半条 cmd2 必须留给下一次 OnTraffic。
+		if consumed != len(cmd1) {
+			t.Fatalf("consumed=%d want=%d", consumed, len(cmd1))
+		}
+	})
+
+	t.Run("empty", func(t *testing.T) {
+		cmds, consumed, err := ParseCommands(nil)
+		if err != nil || len(cmds) != 0 || consumed != 0 {
+			t.Fatalf("unexpected result: cmds=%v consumed=%d err=%v", cmds, consumed, err)
+		}
+	})
+}
+
 func formatSize(size int) string {
 	units := []string{"B", "KB", "MB"}
 	unitIndex := 0

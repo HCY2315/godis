@@ -46,6 +46,20 @@ go func() { defer atomic.AddInt32(&ClientCounter, -1); handler.Handle(ctx, conn)
 `redis/server/gnet/server.go` 重写 4 个回调：`OnBoot / OnOpen / OnTraffic / OnClose`，
 gnet 内部维护「每核一个 event-loop」，`OnTraffic` 里同步完成解析+执行+写回。
 
+**pipeline 为什么必须循环解析**：TCP 是字节流，一次 `OnTraffic` 可能带来多条命令，
+也可能只有半条。旧实现调用 `parser.ParseV2(c)` 只解析一条，剩下字节留在 gnet 缓冲区，
+但没有新事件就不会再进入 `OnTraffic`，客户端会一直等回复（表现为 pipeline 读超时）。
+现在的流程是：
+
+1. `c.InboundBuffered()` 取当前可读字节数；
+2. `c.Peek(n)` 拿到完整缓冲（不消费）；
+3. `parser.ParseCommands(data)` 循环解析**所有完整命令**，返回命令列表和已消费字节数；
+4. `c.Discard(consumed)` 只丢弃完整命令，半条命令留在缓冲区等下一次事件；
+5. 逐条 `db.Exec`，回复合并到同一个 `[]byte`，最后 `c.Write` 一次，减少 syscall。
+
+这样半条命令不会被误消费，pipeline 也不会因为「没有下一条事件」而卡住。
+`ParseCommands` 的回归测试覆盖了完整 pipeline、半条尾部、空输入三种情况。
+
 ### 2.3 引擎内部并发：分片字典 + 键级锁
 
 两条独立的正交设计：
