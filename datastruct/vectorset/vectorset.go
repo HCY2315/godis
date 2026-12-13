@@ -204,17 +204,14 @@ func (s *Set) Entries() []*Entry {
 
 // Search —— 返回与 query 余弦相似度最高的 k 个元素（降序）。
 //
-// filter 为 nil 表示不过滤；它在计算相似度之前执行，避免为不可能命中的
-// 元素浪费点积运算。
+// filter 为 nil 表示不过滤。语义说明：
+//   - Flat 路径在算相似度之前过滤，省掉无效点积；
+//   - HNSW 路径为了保证图连通性，遍历时不过滤，只在收集结果时过滤；
+//     因此高选择性 FILTER 建议客户端用更大的 KNN 做二次筛选。
 //
-// 两阶段设计：
-//  1. 在 RLock 内把 items 快照成切片。Entry 一旦写入就不再修改（更新是替换
-//     指针，删除只是从 map 移除），所以快照里的指针在锁外读取是安全的；
-//  2. 元素较多时按 GOMAXPROCS 分块并行计算，每块各自维护大小为 k 的最小堆，
-//     最后合并成全局 top-k。Flat 的复杂度是 O(n*d)，单线程 10 万×768 维需要
-//     几十毫秒，并行后能压到个位数毫秒，这是 Flat 在 P0 仍可用的关键。
-//
-// 小集合走单线程，避免 goroutine 调度开销大于计算本身。
+// 路径选择：
+//   - 未构建索引（小集合）：Flat，可并行分块；
+//   - 已构建索引（>= hnswThreshold）：HNSW，复杂度约 O(log n)，与集合大小弱相关。
 func (s *Set) Search(query []float32, k int, filter func(*Entry) bool) ([]Result, error) {
 	if len(query) != s.dim {
 		return nil, errors.New("query vector dimension mismatch")
@@ -232,28 +229,40 @@ func (s *Set) Search(query []float32, k int, filter func(*Entry) bool) ([]Result
 		return nil, nil
 	}
 
-	// 快照：只复制指针，不复制向量数据，开销是 O(n) 个指针。
 	s.mu.RLock()
+	if s.index != nil {
+		// HNSW 检索全程持读锁：构图会修改邻居表，必须与查询互斥；
+		// 多个查询之间仍然是并行的（RWMutex 读锁共享）。
+		results := s.index.search(query, queryNorm, k, filter)
+		s.mu.RUnlock()
+		return results, nil
+	}
+	// Flat：只复制指针快照，随后在锁外计算，避免长时间阻塞写命令。
 	items := make([]*Entry, 0, len(s.items))
 	for _, e := range s.items {
 		items = append(items, e)
 	}
 	s.mu.RUnlock()
 
+	return searchFlatItems(items, query, queryNorm, k, filter), nil
+}
+
+// searchFlatItems —— Flat 精确检索，供小集合与 HNSW 召回率测试使用。
+// items 必须是与当前 Set 一致的只读快照。
+func searchFlatItems(items []*Entry, query []float32, queryNorm float64, k int, filter func(*Entry) bool) []Result {
 	// 防止客户端传超大 KNN（例如 1e9）导致按 k 预分配内存时 OOM。
-	// 结果数不可能超过元素总数，直接收敛到 n。
 	if k > len(items) {
 		k = len(items)
 	}
 	if k == 0 {
-		return nil, nil
+		return nil
 	}
 
 	// 少于阈值时单线程：分块并发的收益抵不过 goroutine 调度成本。
 	if len(items) < parallelSearchThreshold {
 		h := searchChunk(items, query, queryNorm, k, filter)
 		h.sortDesc()
-		return h, nil
+		return h
 	}
 
 	workers := runtime.GOMAXPROCS(0)
@@ -298,7 +307,7 @@ func (s *Set) Search(query []float32, k int, filter func(*Entry) bool) ([]Result
 	if len(merged) > k {
 		merged = merged[:k]
 	}
-	return merged, nil
+	return merged
 }
 
 // searchChunk —— 计算一个分块的 top-k，结果不保证有序。
