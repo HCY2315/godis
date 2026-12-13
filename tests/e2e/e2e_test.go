@@ -1108,3 +1108,83 @@ func TestClusterFailover(t *testing.T) {
 		t.Fatalf("read after failover: %q %v", v, err)
 	}
 }
+
+// TestVectorConcurrent 用真实 go-redis 客户端验证：
+//   - 大批量 VADDM 导入后 HNSW 检索稳定；
+//   - 读多写少时，VSEARCH 可与 VADD 并发（key 级读写锁）；
+//   - 并发查询不丢结果、不报错。
+func TestVectorConcurrent(t *testing.T) {
+	n := startStandalone(t)
+	ctx := context.Background()
+	cli := redis.NewClient(&redis.Options{Addr: n.addr, DialTimeout: 2 * time.Second})
+	defer cli.Close()
+
+	// 阈值是 2 万；这里刚好超过阈值，确保走 HNSW 路径。
+	const (
+		dim   = 16
+		total = 20000
+		batch = 500
+	)
+	vec := func(seed int) string {
+		parts := make([]string, dim)
+		for i := range parts {
+			parts[i] = fmt.Sprintf("%.4f", float64((seed*31+i*17)%1000)/1000)
+		}
+		return strings.Join(parts, ",")
+	}
+	for start := 0; start < total; start += batch {
+		args := make([]interface{}, 0, 3+batch*3)
+		args = append(args, "VADDM", "e2e:vec:concurrent", dim)
+		for i := start; i < start+batch && i < total; i++ {
+			args = append(args, fmt.Sprintf("e%d", i), vec(i), "")
+		}
+		if err := cli.Do(ctx, args...).Err(); err != nil {
+			t.Fatalf("vaddm batch %d: %v", start, err)
+		}
+	}
+
+	var wg sync.WaitGroup
+	errCh := make(chan error, 32)
+	for w := 0; w < 16; w++ {
+		wg.Add(1)
+		go func(worker int) {
+			defer wg.Done()
+			query := vec(worker * 7)
+			for i := 0; i < 100; i++ {
+				hits, err := cli.Do(ctx, "VSEARCH", "e2e:vec:concurrent", query, "KNN", "10", "EF", "96").StringSlice()
+				if err != nil {
+					errCh <- fmt.Errorf("worker %d search %d: %w", worker, i, err)
+					return
+				}
+				if len(hits) != 10 {
+					errCh <- fmt.Errorf("worker %d search %d: got %d hits", worker, i, len(hits))
+					return
+				}
+			}
+		}(w)
+	}
+	// 同时写入，验证读写锁与 HNSW 构图在并发下不崩
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 200; i++ {
+			if err := cli.Do(ctx, "VADD", "e2e:vec:concurrent", fmt.Sprintf("x%d", i), vec(total+i)).Err(); err != nil {
+				errCh <- fmt.Errorf("concurrent vadd %d: %w", i, err)
+				return
+			}
+		}
+	}()
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Fatal(err)
+	}
+
+	info, err := cli.Do(ctx, "VINFO", "e2e:vec:concurrent").StringSlice()
+	if err != nil {
+		t.Fatalf("vinfo: %v", err)
+	}
+	if len(info) != 8 || info[5] != "hnsw" || info[3] != strconv.Itoa(total+200) {
+		t.Fatalf("unexpected vinfo: %v", info)
+	}
+}

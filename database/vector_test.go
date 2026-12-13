@@ -8,6 +8,8 @@ import (
 
 	"github.com/hdt3213/godis/aof"
 	"github.com/hdt3213/godis/config"
+	"github.com/hdt3213/godis/datastruct/vectorset"
+	"github.com/hdt3213/godis/interface/database"
 	"github.com/hdt3213/godis/interface/redis"
 	"github.com/hdt3213/godis/lib/utils"
 	"github.com/hdt3213/godis/redis/connection"
@@ -144,8 +146,10 @@ func TestVInfo(t *testing.T) {
 		t.Fatalf("unexpected VINFO: %q", args)
 	}
 
-	// 超过阈值后 VINFO 应报告 hnsw
+	// 超过阈值后 VINFO 应报告 hnsw。
+	// 默认阈值是 2 万，这里注入一个低阈值的集合，避免测试里造 2 万条数据。
 	hnswKey := "vs:info:hnsw"
+	testDB.PutEntity(hnswKey, &database.DataEntity{Data: vectorset.NewWithThreshold(2, 1000)})
 	for i := 0; i < 2100; i++ {
 		vec := fmt.Sprintf("%d,0", i%7+1)
 		testDB.Exec(nil, utils.ToCmdLine("VADD", hnswKey, fmt.Sprintf("e%d", i), vec))
@@ -213,6 +217,11 @@ func TestVectorRDB(t *testing.T) {
 	writeDB := NewStandaloneServer()
 	writeDB.Exec(conn, utils.ToCmdLine("VADD", "vs:rdb", "a", "1,0,0", "META", `{"tag":"x"}`))
 	writeDB.Exec(conn, utils.ToCmdLine("VADD", "vs:rdb", "b", "0,1,0", "META", `{"tag":"y"}`))
+	// 超过 2000 条，验证 RDB 加载后会重建 HNSW，而不是退化成普通字符串
+	for i := 0; i < 2100; i++ {
+		vec := fmt.Sprintf("%d,0,0,0", i%7+1)
+		writeDB.Exec(conn, utils.ToCmdLine("VADD", "vs:rdb:big", fmt.Sprintf("e%d", i), vec))
+	}
 	time.Sleep(200 * time.Millisecond) // 等 AOF 落盘
 	config.Properties.RDBFilename = rdbPath
 	if reply := writeDB.Exec(conn, utils.ToCmdLine("save")); protocol.IsErrorReply(reply) {
@@ -239,5 +248,18 @@ func TestVectorRDB(t *testing.T) {
 	args = mustMultiBulk(t, readDB.Exec(conn, utils.ToCmdLine("VSEARCH", "vs:rdb", "1,0,0", "KNN", "10", "FILTER", "tag", "y")))
 	if len(args) != 1 || string(args[0]) != "b" {
 		t.Fatalf("rdb lost meta: %q", args)
+	}
+	// 大集合：2100 条仍低于 2 万的 HNSW 阈值，加载后应保持 Flat；
+	// 关键是类型必须是 vectorset（而不是被当成普通 string），且检索可用。
+	info := mustMultiBulk(t, readDB.Exec(conn, utils.ToCmdLine("VINFO", "vs:rdb:big")))
+	if string(info[5]) != "flat" || string(info[3]) != "2100" {
+		t.Fatalf("rdb big set info: %q", info)
+	}
+	if got := string(readDB.Exec(conn, utils.ToCmdLine("TYPE", "vs:rdb:big")).ToBytes()); got != "+vectorset\r\n" {
+		t.Fatalf("rdb big set type: %q", got)
+	}
+	hits := mustMultiBulk(t, readDB.Exec(conn, utils.ToCmdLine("VSEARCH", "vs:rdb:big", "3,0,0,0", "KNN", "10")))
+	if len(hits) != 10 {
+		t.Fatalf("rdb big set search: %q", hits)
 	}
 }

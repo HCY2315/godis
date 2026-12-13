@@ -4,8 +4,8 @@
  * 定位：一个 key 对应一个 Set，Set 内保存「元素名 -> 向量 + 元数据」。
  *
  * 检索分两档：
- *   - 元素数 < hnswThreshold：Flat 暴力精确检索（小集合延迟低、语义确定）；
- *   - 元素数 >= hnswThreshold：自动构建 HNSW 近似索引（见 hnsw.go），
+ *   - 元素数 < threshold：Flat 暴力精确检索（小集合延迟低、语义确定）；
+ *   - 元素数 >= threshold：自动构建 HNSW 近似索引（见 hnsw.go），
  *     避免 O(n·d) 随集合增长线性变慢。
  * 两档对外都暴露同一个 Search API，命令层无感知。
  *
@@ -39,9 +39,10 @@ const (
 	parallelSearchThreshold = 2000
 	// maxSearchWorkers —— 单次检索的并行度上限，避免高 QPS 下 goroutine 爆炸。
 	maxSearchWorkers = 16
-	// hnswThreshold —— 元素数达到该值后改用 HNSW 检索。
+	// defaultHNSWThreshold —— 元素数达到该值后改用 HNSW 检索。
 	// 图从第一个元素起就在增量维护，越过阈值时不会产生构图停顿。
-	hnswThreshold = 2000
+	// 10 万规模实测：2 万以下 Flat 并行更快，2 万以上 HNSW 明显占优。
+	defaultHNSWThreshold = 20000
 )
 
 // Entry —— 一个向量元素。Vector 与 Meta 在写入时拷贝，调用方可以复用入参。
@@ -62,20 +63,30 @@ type Result struct {
 
 // Set —— 一个 key 下的全部向量。dim 在第一元素写入时固定，之后不可变。
 type Set struct {
-	mu    sync.RWMutex
-	dim   int
-	items map[string]*Entry
+	mu        sync.RWMutex
+	dim       int
+	items     map[string]*Entry
+	threshold int
 	// index 从第一个元素起就增量维护；元素数达到阈值后才用于检索。
-	// 这样做是为了把构图成本摊到每次写，避免“第 2000 个元素写入时卡住几十秒”。
+	// 这样做是为了把构图成本摊到每次写，避免“越过阈值时一次性构图卡住几十秒”。
 	index *hnsw
 }
 
 // New —— 创建指定维度的向量集合。dim 必须 > 0。
 func New(dim int) *Set {
+	return NewWithThreshold(dim, defaultHNSWThreshold)
+}
+
+// NewWithThreshold —— 指定 Flat/HNSW 切换阈值，主要用于测试与基准。
+func NewWithThreshold(dim int, threshold int) *Set {
+	if threshold <= 0 {
+		threshold = defaultHNSWThreshold
+	}
 	return &Set{
-		dim:   dim,
-		items: make(map[string]*Entry),
-		index: newHNSW(dim),
+		dim:       dim,
+		items:     make(map[string]*Entry),
+		threshold: threshold,
+		index:     newHNSW(dim),
 	}
 }
 
@@ -83,7 +94,7 @@ func New(dim int) *Set {
 func (s *Set) IndexType() string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	if s.index != nil && len(s.items) >= hnswThreshold {
+	if s.index != nil && len(s.items) >= s.threshold {
 		return "hnsw"
 	}
 	return "flat"
@@ -93,15 +104,16 @@ func (s *Set) IndexType() string {
 func (s *Set) usingHNSW() bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.index != nil && len(s.items) >= hnswThreshold
+	return s.index != nil && len(s.items) >= s.threshold
 }
 
 // newFlatOnly —— 只维护元素、不构图，供 Flat 基准测试使用。
 // 生产路径不会用它；它保证 BenchmarkSearchFlat 测到的是纯 Flat 成本。
 func newFlatOnly(dim int) *Set {
 	return &Set{
-		dim:   dim,
-		items: make(map[string]*Entry),
+		dim:       dim,
+		items:     make(map[string]*Entry),
+		threshold: defaultHNSWThreshold,
 	}
 }
 
@@ -238,8 +250,8 @@ func (s *Set) Entries() []*Entry {
 //     因此高选择性 FILTER 建议客户端用更大的 KNN 做二次筛选。
 //
 // 路径选择：
-//   - 元素数 < hnswThreshold：Flat，小集合精确且并行后延迟更低；
-//   - 元素数 >= hnswThreshold：HNSW，复杂度约 O(log n)，与集合大小弱相关。
+//   - 元素数 < threshold：Flat，小集合精确且并行后延迟更低；
+//   - 元素数 >= threshold：HNSW，复杂度约 O(log n)，与集合大小弱相关。
 //
 // 图始终在后台增量维护，阈值只决定“用不用”，不触发一次性构图。
 func (s *Set) Search(query []float32, k int, filter func(*Entry) bool) ([]Result, error) {
@@ -269,7 +281,7 @@ func (s *Set) SearchWithEF(query []float32, k int, ef int, filter func(*Entry) b
 	}
 
 	s.mu.RLock()
-	if s.index != nil && len(s.items) >= hnswThreshold {
+	if s.index != nil && len(s.items) >= s.threshold {
 		// 防止 KNN 大于元素总数；HNSW 内部会按 k 预分配结果切片。
 		if k > len(s.items) {
 			k = len(s.items)

@@ -140,7 +140,7 @@ func BenchmarkSearch(b *testing.B) {
 		for _, dim := range []int{128, 768} {
 			b.Run(fmt.Sprintf("n=%d/dim=%d", size, dim), func(b *testing.B) {
 				rnd := rand.New(rand.NewSource(42))
-				set := New(dim)
+				set := NewWithThreshold(dim, 1000)
 				for i := 0; i < size; i++ {
 					if _, err := set.Add(fmt.Sprintf("e%d", i), randomVector(rnd, dim), nil); err != nil {
 						b.Fatal(err)
@@ -210,7 +210,7 @@ func TestHNSWRecall(t *testing.T) {
 		probe = 100
 	)
 	rnd := rand.New(rand.NewSource(1))
-	set := New(dim)
+	set := NewWithThreshold(dim, 1000)
 	for i := 0; i < n; i++ {
 		vec := randomVector(rnd, dim)
 		if _, err := set.Add(fmt.Sprintf("e%d", i), vec, nil); err != nil {
@@ -282,7 +282,7 @@ func TestHNSWRecallHighDim(t *testing.T) {
 		probe = 30
 	)
 	rnd := rand.New(rand.NewSource(11))
-	set := New(dim)
+	set := NewWithThreshold(dim, 1000)
 	for i := 0; i < n; i++ {
 		if _, err := set.Add(fmt.Sprintf("e%d", i), randomVector(rnd, dim), nil); err != nil {
 			t.Fatal(err)
@@ -320,7 +320,7 @@ func TestHNSWRecallHighDim(t *testing.T) {
 func TestHNSWDeleteOverwriteAndFallback(t *testing.T) {
 	const dim = 16
 	rnd := rand.New(rand.NewSource(2))
-	set := New(dim)
+	set := NewWithThreshold(dim, 1000)
 	for i := 0; i < 2200; i++ {
 		if _, err := set.Add(fmt.Sprintf("e%d", i), randomVector(rnd, dim), []byte(`{"tag":"x"}`)); err != nil {
 			t.Fatal(err)
@@ -389,7 +389,7 @@ func TestHNSWDeleteOverwriteAndFallback(t *testing.T) {
 func TestHNSWConcurrentSearch(t *testing.T) {
 	const dim = 24
 	rnd := rand.New(rand.NewSource(3))
-	set := New(dim)
+	set := NewWithThreshold(dim, 1000)
 	for i := 0; i < 2100; i++ {
 		if _, err := set.Add(fmt.Sprintf("e%d", i), randomVector(rnd, dim), nil); err != nil {
 			t.Fatal(err)
@@ -420,4 +420,127 @@ func TestHNSWConcurrentSearch(t *testing.T) {
 		}
 	}()
 	wg.Wait()
+}
+
+// TestHNSWChurnAgainstFlat 在随机写入/覆盖/删除下持续对照 Flat 精确结果，
+// 重点验证：墓碑不会让结果变少、覆盖后旧向量不会“复活”、删除后元素不再返回。
+func TestHNSWChurnAgainstFlat(t *testing.T) {
+	const (
+		dim = 32
+		n   = 2500
+		k   = 10
+	)
+	rnd := rand.New(rand.NewSource(21))
+	set := NewWithThreshold(dim, 1000)
+	mirror := make(map[string][]float32, n)
+	names := make([]string, 0, n)
+	for i := 0; i < n; i++ {
+		name := fmt.Sprintf("e%d", i)
+		vec := randomVector(rnd, dim)
+		if _, err := set.Add(name, vec, []byte(`{"tag":"init"}`)); err != nil {
+			t.Fatal(err)
+		}
+		mirror[name] = vec
+		names = append(names, name)
+	}
+	nextID := n
+
+	check := func(round int) {
+		entries := set.Entries()
+		if len(entries) != len(mirror) {
+			t.Fatalf("round %d: len=%d want %d", round, len(entries), len(mirror))
+		}
+		for q := 0; q < 5; q++ {
+			query := randomVector(rnd, dim)
+			exact := searchFlatItems(entries, query, vectorNorm(query), k, nil)
+			got, err := set.Search(query, k, nil)
+			if err != nil {
+				t.Fatalf("round %d search: %v", round, err)
+			}
+			if len(got) == 0 {
+				t.Fatalf("round %d: empty result", round)
+			}
+			want := make(map[string]struct{}, len(exact))
+			for _, r := range exact {
+				want[r.Element] = struct{}{}
+			}
+			if _, ok := want[got[0].Element]; !ok {
+				t.Fatalf("round %d: top1 %q not in flat top-%d", round, got[0].Element, k)
+			}
+			for _, r := range got {
+				if _, alive := mirror[r.Element]; !alive {
+					t.Fatalf("round %d: deleted element %q returned", round, r.Element)
+				}
+			}
+		}
+	}
+
+	for round := 0; round < 600; round++ {
+		switch op := rnd.Intn(10); {
+		case op < 6: // 新增
+			name := fmt.Sprintf("n%d", nextID)
+			nextID++
+			vec := randomVector(rnd, dim)
+			if _, err := set.Add(name, vec, nil); err != nil {
+				t.Fatal(err)
+			}
+			mirror[name] = vec
+			names = append(names, name)
+		case op < 8: // 覆盖
+			if len(names) == 0 {
+				continue
+			}
+			i := rnd.Intn(len(names))
+			name := names[i]
+			vec := randomVector(rnd, dim)
+			if _, err := set.Add(name, vec, []byte(`{"tag":"updated"}`)); err != nil {
+				t.Fatal(err)
+			}
+			mirror[name] = vec
+		default: // 删除
+			if len(names) == 0 {
+				continue
+			}
+			i := rnd.Intn(len(names))
+			name := names[i]
+			if !set.Remove(name) {
+				t.Fatalf("round %d: remove %q failed", round, name)
+			}
+			delete(mirror, name)
+			names[i] = names[len(names)-1]
+			names = names[:len(names)-1]
+		}
+		if round%50 == 0 {
+			check(round)
+		}
+	}
+	check(600)
+}
+
+// TestUnmarshalRebuildsGraph 验证 RDB/AOF 加载路径：UnmarshalBinary 会逐条 Add，
+// 即使元素数低于检索阈值，HNSW 图也必须已经重建（只是暂不用于查询）。
+func TestUnmarshalRebuildsGraph(t *testing.T) {
+	const dim = 8
+	rnd := rand.New(rand.NewSource(31))
+	set := New(dim) // 默认阈值 2 万
+	for i := 0; i < 2500; i++ {
+		if _, err := set.Add(fmt.Sprintf("e%d", i), randomVector(rnd, dim), nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	data := set.MarshalBinary()
+	restored, ok := UnmarshalBinary(data)
+	if !ok {
+		t.Fatal("unmarshal failed")
+	}
+	if restored.index == nil || len(restored.index.nodes) != 2500 {
+		t.Fatalf("graph not rebuilt: %d", len(restored.index.nodes))
+	}
+	// 临时降低阈值，验证重建后的图可以正常检索
+	restored.threshold = 1000
+	q := randomVector(rnd, dim)
+	results, err := restored.Search(q, 10, nil)
+	if err != nil || len(results) != 10 {
+		t.Fatalf("search after unmarshal: len=%d err=%v", len(results), err)
+	}
 }
