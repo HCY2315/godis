@@ -123,7 +123,7 @@ func (s *Set) Add(element string, vector []float32, meta []byte) (created bool, 
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	old, exists := s.items[element]
+	_, exists := s.items[element]
 	s.items[element] = entry
 
 	if s.index != nil {
@@ -131,8 +131,9 @@ func (s *Set) Add(element string, vector []float32, meta []byte) (created bool, 
 		// 而是把旧节点标记删除、再插入新节点。旧向量的节点仍可被遍历，
 		// 但不会出现在结果里。
 		if exists {
-			s.index.tombstone(element)
-			s.index.tombstones++
+			if s.index.tombstone(element) {
+				s.index.tombstones++
+			}
 		}
 		s.index.insert(entry)
 		if s.index.tombstones > 2*len(s.items)+1024 {
@@ -157,8 +158,9 @@ func (s *Set) Remove(element string) bool {
 	}
 	delete(s.items, element)
 	if s.index != nil {
-		s.index.tombstone(element)
-		s.index.tombstones++
+		if s.index.tombstone(element) {
+			s.index.tombstones++
+		}
 		if len(s.items) < hnswThreshold/2 {
 			// 回退 Flat：小集合不需要图，顺便释放索引内存。
 			s.index = nil
@@ -231,6 +233,14 @@ func (s *Set) Search(query []float32, k int, filter func(*Entry) bool) ([]Result
 
 	s.mu.RLock()
 	if s.index != nil {
+		// 防止 KNN 大于元素总数；HNSW 内部会按 k 预分配结果切片。
+		if k > len(s.items) {
+			k = len(s.items)
+		}
+		if k == 0 {
+			s.mu.RUnlock()
+			return nil, nil
+		}
 		// HNSW 检索全程持读锁：构图会修改邻居表，必须与查询互斥；
 		// 多个查询之间仍然是并行的（RWMutex 读锁共享）。
 		results := s.index.search(query, queryNorm, k, filter)

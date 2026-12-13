@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"math/rand"
+	"sync"
 	"testing"
 )
 
@@ -132,26 +133,22 @@ func TestMarshalRoundTrip(t *testing.T) {
 	}
 }
 
-// BenchmarkSearch 用于评估 Flat 检索的延迟基线。
-// 说明：Flat 的复杂度是 O(n*d)，没有索引，n 很大时应改用 HNSW。
+// BenchmarkSearch 评估 HNSW 检索延迟（集合 >= 2000 时自动建索引）。
+// 数据构造放在 b.Run 内，过滤子基准时不会白建其它规模的数据。
 func BenchmarkSearch(b *testing.B) {
 	for _, size := range []int{1000, 10000, 50000} {
 		for _, dim := range []int{128, 768} {
-			rnd := rand.New(rand.NewSource(42))
-			set := New(dim)
-			vec := make([]float32, dim)
-			for i := 0; i < size; i++ {
-				for j := range vec {
-					vec[j] = rnd.Float32()
-				}
-				_, _ = set.Add(fmt.Sprintf("e%d", i), vec, nil)
-			}
-			query := make([]float32, dim)
-			for j := range query {
-				query[j] = rnd.Float32()
-			}
 			b.Run(fmt.Sprintf("n=%d/dim=%d", size, dim), func(b *testing.B) {
+				rnd := rand.New(rand.NewSource(42))
+				set := New(dim)
+				for i := 0; i < size; i++ {
+					if _, err := set.Add(fmt.Sprintf("e%d", i), randomVector(rnd, dim), nil); err != nil {
+						b.Fatal(err)
+					}
+				}
+				query := randomVector(rnd, dim)
 				b.ReportAllocs()
+				b.ResetTimer()
 				for i := 0; i < b.N; i++ {
 					if _, err := set.Search(query, 10, nil); err != nil {
 						b.Fatal(err)
@@ -160,4 +157,208 @@ func BenchmarkSearch(b *testing.B) {
 			})
 		}
 	}
+}
+
+// BenchmarkSearchFlat 是 HNSW 的对照组（精确但 O(n*d)）。
+func BenchmarkSearchFlat(b *testing.B) {
+	for _, size := range []int{1000, 10000, 50000} {
+		for _, dim := range []int{128, 768} {
+			b.Run(fmt.Sprintf("n=%d/dim=%d", size, dim), func(b *testing.B) {
+				rnd := rand.New(rand.NewSource(42))
+				set := New(dim)
+				for i := 0; i < size; i++ {
+					if _, err := set.Add(fmt.Sprintf("e%d", i), randomVector(rnd, dim), nil); err != nil {
+						b.Fatal(err)
+					}
+				}
+				query := randomVector(rnd, dim)
+				qNorm := vectorNorm(query)
+				entries := set.Entries()
+				b.ReportAllocs()
+				b.ResetTimer()
+				for i := 0; i < b.N; i++ {
+					_ = searchFlatItems(entries, query, qNorm, 10, nil)
+				}
+			})
+		}
+	}
+}
+
+func randomVector(rnd *rand.Rand, dim int) []float32 {
+	v := make([]float32, dim)
+	for i := range v {
+		v[i] = rnd.Float32()*2 - 1
+	}
+	return v
+}
+
+func vectorNorm(v []float32) float64 {
+	sum := 0.0
+	for _, x := range v {
+		sum += float64(x) * float64(x)
+	}
+	return math.Sqrt(sum)
+}
+
+// TestHNSWRecall 用 Flat 精确结果作为 ground truth，验证 HNSW 的召回率。
+// 随机数据下 M=16 / efC=100 / efS=64 的目标是 >= 0.95。
+func TestHNSWRecall(t *testing.T) {
+	const (
+		dim   = 48
+		n     = 3000
+		k     = 10
+		probe = 100
+	)
+	rnd := rand.New(rand.NewSource(1))
+	set := New(dim)
+	for i := 0; i < n; i++ {
+		vec := randomVector(rnd, dim)
+		if _, err := set.Add(fmt.Sprintf("e%d", i), vec, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if set.index == nil {
+		t.Fatal("index should be built after threshold")
+	}
+
+	hit, total := 0, 0
+	for p := 0; p < probe; p++ {
+		q := randomVector(rnd, dim)
+		exact := searchFlatItems(set.Entries(), q, vectorNorm(q), k, nil)
+		got, err := set.Search(q, k, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != k {
+			t.Fatalf("hnsw returned %d results, want %d", len(got), k)
+		}
+		// 结果必须按分数降序
+		for i := 1; i < len(got); i++ {
+			if got[i-1].Score < got[i].Score {
+				t.Fatalf("results not sorted: %+v", got)
+			}
+		}
+		want := make(map[string]struct{}, k)
+		for _, r := range exact {
+			want[r.Element] = struct{}{}
+		}
+		for _, r := range got {
+			if _, ok := want[r.Element]; ok {
+				hit++
+			}
+		}
+		total += k
+	}
+	recall := float64(hit) / float64(total)
+	if recall < 0.95 {
+		t.Fatalf("recall@%d = %.3f, want >= 0.95", k, recall)
+	}
+	t.Logf("recall@%d = %.4f", k, recall)
+}
+
+// TestHNSWDeleteOverwriteAndFallback 覆盖 HNSW 的三种维护路径：
+// 惰性删除、覆盖更新、缩小到阈值后回退 Flat。
+func TestHNSWDeleteOverwriteAndFallback(t *testing.T) {
+	const dim = 16
+	rnd := rand.New(rand.NewSource(2))
+	set := New(dim)
+	for i := 0; i < 2200; i++ {
+		if _, err := set.Add(fmt.Sprintf("e%d", i), randomVector(rnd, dim), []byte(`{"tag":"x"}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if set.index == nil {
+		t.Fatal("index should be built")
+	}
+
+	// 删除后不能出现在结果里
+	deleted := fmt.Sprintf("e%d", 100)
+	vec, _ := set.Get(deleted)
+	if !set.Remove(deleted) {
+		t.Fatal("remove should succeed")
+	}
+	got, err := set.Search(vec.Vector, 5, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range got {
+		if r.Element == deleted {
+			t.Fatalf("deleted element returned: %+v", r)
+		}
+	}
+	if set.Len() != 2199 {
+		t.Fatalf("unexpected len: %d", set.Len())
+	}
+
+	// 覆盖更新：新向量必须能检索到新节点
+	target := "e200"
+	newVec := randomVector(rnd, dim)
+	if _, err := set.Add(target, newVec, []byte(`{"tag":"y"}`)); err != nil {
+		t.Fatal(err)
+	}
+	got, err = set.Search(newVec, 1, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Element != target {
+		t.Fatalf("overwrite not reflected: %+v", got)
+	}
+	// 过滤只在结果收集阶段生效
+	got, err = set.Search(newVec, 20, func(e *Entry) bool { return string(e.Meta) == `{"tag":"y"}` })
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range got {
+		if string(r.Meta) != `{"tag":"y"}` {
+			t.Fatalf("filter leaked: %+v", r)
+		}
+	}
+
+	// 删除到阈值一半以下，应回退 Flat 并释放图
+	for i := 0; i < 1300; i++ {
+		set.Remove(fmt.Sprintf("e%d", i))
+	}
+	if set.index != nil {
+		t.Fatalf("index should fall back to flat, live=%d", set.Len())
+	}
+	if _, err := set.Search(newVec, 3, nil); err != nil {
+		t.Fatalf("flat fallback search failed: %v", err)
+	}
+}
+
+// TestHNSWConcurrentSearch 验证读写锁与图遍历在并发下没有数据竞争。
+func TestHNSWConcurrentSearch(t *testing.T) {
+	const dim = 24
+	rnd := rand.New(rand.NewSource(3))
+	set := New(dim)
+	for i := 0; i < 2100; i++ {
+		if _, err := set.Add(fmt.Sprintf("e%d", i), randomVector(rnd, dim), nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	q := randomVector(rnd, dim)
+	var wg sync.WaitGroup
+	for w := 0; w < 8; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 50; i++ {
+				if _, err := set.Search(q, 5, nil); err != nil {
+					t.Errorf("search: %v", err)
+					return
+				}
+			}
+		}()
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 2100; i < 2200; i++ {
+			if _, err := set.Add(fmt.Sprintf("e%d", i), randomVector(rnd, dim), nil); err != nil {
+				t.Errorf("add: %v", err)
+				return
+			}
+		}
+	}()
+	wg.Wait()
 }
