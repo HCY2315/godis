@@ -26,6 +26,9 @@ func mustInt(t *testing.T, reply redis.Reply, want int64) {
 
 func mustMultiBulk(t *testing.T, reply redis.Reply) [][]byte {
 	t.Helper()
+	if _, ok := reply.(*protocol.EmptyMultiBulkReply); ok {
+		return nil
+	}
 	r, ok := reply.(*protocol.MultiBulkReply)
 	if !ok {
 		t.Fatalf("expect multi bulk reply, got %T %s", reply, reply.ToBytes())
@@ -83,6 +86,11 @@ func TestVAddErrors(t *testing.T) {
 	reply = testDB.Exec(nil, utils.ToCmdLine("VSEARCH", key, "1,0,0"))
 	if _, ok := reply.(protocol.ErrorReply); !ok {
 		t.Fatalf("expect KNN required error, got %T", reply)
+	}
+	// 不存在的 key：语法合法时返回空数组，而不是报错
+	args := mustMultiBulk(t, testDB.Exec(nil, utils.ToCmdLine("VSEARCH", "vs:missing", "1,0,0", "KNN", "3")))
+	if len(args) != 0 {
+		t.Fatalf("expect empty result, got %q", args)
 	}
 }
 

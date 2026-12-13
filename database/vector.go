@@ -341,6 +341,14 @@ func execVSearch(db *DB, args [][]byte) redis.Reply {
 		return protocol.MakeErrReply("ERR KNN is required")
 	}
 
+	if set == nil {
+		return protocol.MakeEmptyMultiBulkReply()
+	}
+	if len(query) != set.Dim() {
+		return protocol.MakeErrReply(fmt.Sprintf(
+			"ERR vector dimension mismatch: expect %d, got %d", set.Dim(), len(query)))
+	}
+
 	results, err := set.Search(query, k, filter)
 	if err != nil {
 		return protocol.MakeErrReply("ERR " + err.Error())
