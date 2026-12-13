@@ -94,6 +94,11 @@ func init() {
 		"GeoRadiusByMember",
 		"GetVer",
 		"DumpKey",
+		"VAdd",
+		"VAddM",
+		"VRem",
+		"VSearch",
+		"VInfo",
 	}
 	for _, name := range defaultCmds {
 		core.RegisterDefaultCmd(name)
