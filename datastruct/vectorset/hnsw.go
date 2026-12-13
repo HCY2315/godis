@@ -34,10 +34,17 @@ const (
 	hnswMaxLevel       = 32 // 层数上限，防止极端随机值
 )
 
+// edge —— 邻居边。dist 是两个端点之间的固定距离。
+// 向量写入后不再变化，所以距离可以缓存；剪枝时不需要重新计算点积。
+type edge struct {
+	idx  int32
+	dist float32
+}
+
 type hnswNode struct {
 	entry     *Entry
 	level     int
-	neighbors [][]int32 // neighbors[l] 是第 l 层的邻居下标
+	neighbors [][]edge // neighbors[l] 是第 l 层的邻居
 	deleted   bool
 }
 
@@ -91,7 +98,7 @@ func (h *hnsw) insert(entry *Entry) {
 	node := &hnswNode{
 		entry:     entry,
 		level:     level,
-		neighbors: make([][]int32, level+1),
+		neighbors: make([][]edge, level+1),
 	}
 	h.nodes = append(h.nodes, node)
 	h.nodeOf[entry.Element] = idx
@@ -105,14 +112,16 @@ func (h *hnsw) insert(entry *Entry) {
 	q := entry.Vector
 	qNorm := entry.norm
 	ep := h.entryPoint
+	epDist := h.distance(ep, q, qNorm)
 
 	// 1. 从最高层贪心下降到新节点层数之上，只做“找最近入口”。
 	for l := h.maxLevel; l > level; l-- {
-		ep = h.greedy(ep, q, qNorm, l)
+		ep, epDist = h.greedy(ep, epDist, q, qNorm, l)
 	}
 
 	// 2. 在 [min(level, maxLevel), 0] 每层做 efConstruction 搜索并连边。
-	eps := []int32{ep}
+	//    eps 携带上一层的距离，避免在每一层重复计算同一批候选。
+	eps := []pair{{idx: ep, dist: epDist}}
 	top := level
 	if top > h.maxLevel {
 		top = h.maxLevel
@@ -121,11 +130,12 @@ func (h *hnsw) insert(entry *Entry) {
 		candidates := h.searchLayer(q, qNorm, eps, hnswEfConstruction, l)
 		selected := selectNearest(candidates, h.maxM(l))
 		node.neighbors[l] = selected
-		for _, nb := range selected {
-			h.connect(nb, idx, l)
+		for _, e := range selected {
+			// 反向边复用同一个距离：d(a,b) == d(b,a)。
+			h.connect(e.idx, idx, l, e.dist)
 		}
 		// 下一层用本层的候选作为入口，保证跨层连续性。
-		eps = pairIndexes(candidates)
+		eps = candidates
 	}
 
 	if level > h.maxLevel {
@@ -135,38 +145,37 @@ func (h *hnsw) insert(entry *Entry) {
 }
 
 // greedy —— 在第 level 层从 ep 出发，反复走向更近的邻居，直到局部最优。
-func (h *hnsw) greedy(ep int32, query []float32, qNorm float64, level int) int32 {
+// 同时返回距离，供下一层复用，避免重复计算。
+func (h *hnsw) greedy(ep int32, epDist float32, query []float32, qNorm float64, level int) (int32, float32) {
 	cur := ep
-	curDist := h.distance(cur, query, qNorm)
+	curDist := epDist
 	for {
 		changed := false
 		node := h.nodes[cur]
 		if level >= len(node.neighbors) {
-			return cur
+			return cur, curDist
 		}
 		for _, nb := range node.neighbors[level] {
-			d := h.distance(nb, query, qNorm)
+			d := h.distance(nb.idx, query, qNorm)
 			if d < curDist {
-				cur = nb
+				cur = nb.idx
 				curDist = d
 				changed = true
 			}
 		}
 		if !changed {
-			return cur
+			return cur, curDist
 		}
 	}
 }
 
 // searchLayer —— 在指定层做 beam search（ef 为候选队列大小），返回候选集合。
 //
-// 这里不用 container/heap：
-//   - heap.Interface 会把 pair 装箱成 interface{}，每轮 push/pop 都产生分配；
-//   - 距离计算的成本很高，堆操作的额外分配会显著拉高 p99。
-//
-// 手写两个二叉堆（min 取最近候选、max 保留 ef 个结果），配合对象池化的
-// visited 位图，把单次查询的分配压到接近 0。
-func (h *hnsw) searchLayer(query []float32, qNorm float64, eps []int32, ef int, level int) []pair {
+// eps 已经携带到查询向量的距离（由上一层或 greedy 计算），这里不再重复计算。
+// 不使用 container/heap：heap.Interface 会把 pair 装箱成 interface{}，每轮
+// push/pop 都产生分配；手写二叉堆 + 对象池化的 visited 位图可以把单次查询的
+// 分配压到约 10 次。
+func (h *hnsw) searchLayer(query []float32, qNorm float64, eps []pair, ef int, level int) []pair {
 	visit := visitedPool.Get().(*visitTable)
 	visit.reset(len(h.nodes))
 	defer visitedPool.Put(visit)
@@ -175,12 +184,11 @@ func (h *hnsw) searchLayer(query []float32, qNorm float64, eps []int32, ef int, 
 	results := make([]pair, 0, ef+1)
 
 	for _, e := range eps {
-		if !visit.visit(e) {
+		if !visit.visit(e.idx) {
 			continue
 		}
-		d := h.distance(e, query, qNorm)
-		candidates = pushMin(candidates, pair{idx: e, dist: d})
-		results = pushMax(results, pair{idx: e, dist: d})
+		candidates = pushMin(candidates, e)
+		results = pushMax(results, e)
 	}
 
 	for len(candidates) > 0 {
@@ -196,13 +204,13 @@ func (h *hnsw) searchLayer(query []float32, qNorm float64, eps []int32, ef int, 
 			continue
 		}
 		for _, nb := range node.neighbors[level] {
-			if !visit.visit(nb) {
+			if !visit.visit(nb.idx) {
 				continue
 			}
-			d := h.distance(nb, query, qNorm)
+			d := h.distance(nb.idx, query, qNorm)
 			if len(results) < ef || d < results[0].dist {
-				candidates = pushMin(candidates, pair{idx: nb, dist: d})
-				results = pushMax(results, pair{idx: nb, dist: d})
+				candidates = pushMin(candidates, pair{idx: nb.idx, dist: d})
+				results = pushMax(results, pair{idx: nb.idx, dist: d})
 				if len(results) > ef {
 					results, _ = popMax(results)
 				}
@@ -216,32 +224,24 @@ func (h *hnsw) searchLayer(query []float32, qNorm float64, eps []int32, ef int, 
 }
 
 // connect —— 建立 from -> to 的边，超过上限时保留距离最近的 maxM 个。
-func (h *hnsw) connect(from, to int32, level int) {
+// 边的距离在写入时已经算好，剪枝只做排序，不再重新计算点积。
+func (h *hnsw) connect(from, to int32, level int, dist float32) {
 	node := h.nodes[from]
 	if level >= len(node.neighbors) {
 		return
 	}
 	list := node.neighbors[level]
-	for _, x := range list {
-		if x == to {
+	for _, e := range list {
+		if e.idx == to {
 			return
 		}
 	}
-	list = append(list, to)
+	list = append(list, edge{idx: to, dist: dist})
 	if len(list) > h.maxM(level) {
-		candidates := make([]pair, len(list))
-		for i, nb := range list {
-			candidates[i] = pair{idx: nb, dist: h.distanceBetween(from, nb)}
-		}
-		sort.Slice(candidates, func(i, j int) bool {
-			return candidates[i].dist < candidates[j].dist
+		sort.Slice(list, func(i, j int) bool {
+			return list[i].dist < list[j].dist
 		})
-		keep := h.maxM(level)
-		pruned := make([]int32, keep)
-		for i := 0; i < keep; i++ {
-			pruned[i] = candidates[i].idx
-		}
-		list = pruned
+		list = list[:h.maxM(level)]
 	}
 	node.neighbors[level] = list
 }
@@ -254,8 +254,9 @@ func (h *hnsw) search(query []float32, qNorm float64, k int, filter func(*Entry)
 
 	// 1. 从最高层贪心下降到第 1 层，找到第 0 层的入口。
 	ep := h.entryPoint
+	epDist := h.distance(ep, query, qNorm)
 	for l := h.maxLevel; l > 0; l-- {
-		ep = h.greedy(ep, query, qNorm, l)
+		ep, epDist = h.greedy(ep, epDist, query, qNorm, l)
 	}
 
 	// 2. 第 0 层用 ef 收集候选；墓碑/过滤可能导致存活结果不足 k，
@@ -269,7 +270,7 @@ func (h *hnsw) search(query []float32, qNorm float64, k int, filter func(*Entry)
 	}
 	results := make([]Result, 0, k)
 	for {
-		candidates := h.searchLayer(query, qNorm, []int32{ep}, ef, 0)
+		candidates := h.searchLayer(query, qNorm, []pair{{idx: ep, dist: epDist}}, ef, 0)
 		results = results[:0]
 		for _, c := range candidates {
 			node := h.nodes[c.idx]
@@ -324,13 +325,6 @@ func (h *hnsw) distance(idx int32, query []float32, qNorm float64) float32 {
 	return clampDistance(1 - cosine(query, e.Vector, qNorm, e.norm))
 }
 
-// distanceBetween —— 两个节点之间的距离，用于邻居剪枝。
-func (h *hnsw) distanceBetween(a, b int32) float32 {
-	ea := h.nodes[a].entry
-	eb := h.nodes[b].entry
-	return clampDistance(1 - cosine(ea.Vector, eb.Vector, ea.norm, eb.norm))
-}
-
 // clampDistance —— float32 点积可能带来微小越界，夹到 [0,2]。
 func clampDistance(d float64) float32 {
 	if d < 0 {
@@ -342,14 +336,14 @@ func clampDistance(d float64) float32 {
 	return float32(d)
 }
 
-// pair —— (节点下标, 距离)。
+// pair —— (节点下标, 到查询/新节点的距离)。
 type pair struct {
 	idx  int32
 	dist float32
 }
 
-// selectNearest —— 从候选中选距离最近的 m 个，返回下标。
-func selectNearest(candidates []pair, m int) []int32 {
+// selectNearest —— 从候选中选距离最近的 m 个，直接生成带距离的边。
+func selectNearest(candidates []pair, m int) []edge {
 	if m > len(candidates) {
 		m = len(candidates)
 	}
@@ -358,18 +352,9 @@ func selectNearest(candidates []pair, m int) []int32 {
 	sort.Slice(sorted, func(i, j int) bool {
 		return sorted[i].dist < sorted[j].dist
 	})
-	out := make([]int32, m)
+	out := make([]edge, m)
 	for i := 0; i < m; i++ {
-		out[i] = sorted[i].idx
-	}
-	return out
-}
-
-// pairIndexes —— 提取下标，作为下一层的入口集合。
-func pairIndexes(candidates []pair) []int32 {
-	out := make([]int32, len(candidates))
-	for i, c := range candidates {
-		out[i] = c.idx
+		out[i] = edge{idx: sorted[i].idx, dist: sorted[i].dist}
 	}
 	return out
 }
