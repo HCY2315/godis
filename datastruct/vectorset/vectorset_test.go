@@ -1,7 +1,9 @@
 package vectorset
 
 import (
+	"fmt"
 	"math"
+	"math/rand"
 	"testing"
 )
 
@@ -121,5 +123,35 @@ func TestMarshalRoundTrip(t *testing.T) {
 	// 普通字符串不能被误判为向量集合
 	if _, ok := UnmarshalBinary([]byte("hello")); ok {
 		t.Fatal("plain string should not be treated as vector set")
+	}
+}
+
+// BenchmarkSearch 用于评估 Flat 检索的延迟基线。
+// 说明：Flat 的复杂度是 O(n*d)，没有索引，n 很大时应改用 HNSW。
+func BenchmarkSearch(b *testing.B) {
+	for _, size := range []int{1000, 10000, 50000} {
+		for _, dim := range []int{128, 768} {
+			rnd := rand.New(rand.NewSource(42))
+			set := New(dim)
+			vec := make([]float32, dim)
+			for i := 0; i < size; i++ {
+				for j := range vec {
+					vec[j] = rnd.Float32()
+				}
+				_, _ = set.Add(fmt.Sprintf("e%d", i), vec, nil)
+			}
+			query := make([]float32, dim)
+			for j := range query {
+				query[j] = rnd.Float32()
+			}
+			b.Run(fmt.Sprintf("n=%d/dim=%d", size, dim), func(b *testing.B) {
+				b.ReportAllocs()
+				for i := 0; i < b.N; i++ {
+					if _, err := set.Search(query, 10, nil); err != nil {
+						b.Fatal(err)
+					}
+				}
+			})
+		}
 	}
 }
