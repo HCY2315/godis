@@ -136,7 +136,7 @@ func TestMarshalRoundTrip(t *testing.T) {
 // BenchmarkSearch 评估 HNSW 检索延迟（集合 >= 2000 时自动建索引）。
 // 数据构造放在 b.Run 内，过滤子基准时不会白建其它规模的数据。
 func BenchmarkSearch(b *testing.B) {
-	for _, size := range []int{1000, 10000, 50000} {
+	for _, size := range []int{1000, 10000, 50000, 100000} {
 		for _, dim := range []int{128, 768} {
 			b.Run(fmt.Sprintf("n=%d/dim=%d", size, dim), func(b *testing.B) {
 				rnd := rand.New(rand.NewSource(42))
@@ -161,7 +161,7 @@ func BenchmarkSearch(b *testing.B) {
 
 // BenchmarkSearchFlat 是 HNSW 的对照组（精确但 O(n*d)）。
 func BenchmarkSearchFlat(b *testing.B) {
-	for _, size := range []int{1000, 10000, 50000} {
+	for _, size := range []int{1000, 10000, 50000, 100000} {
 		for _, dim := range []int{128, 768} {
 			b.Run(fmt.Sprintf("n=%d/dim=%d", size, dim), func(b *testing.B) {
 				rnd := rand.New(rand.NewSource(42))
