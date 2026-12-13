@@ -32,8 +32,8 @@
 </g>
 <g id="clust5" class="cluster">
 <title>cluster_ds</title>
-<path fill="none" stroke="#b7c4d6" stroke-dasharray="5,2" d="M298.75,-8C298.75,-8 875.75,-8 875.75,-8 881.75,-8 887.75,-14 887.75,-20 887.75,-20 887.75,-82 887.75,-82 887.75,-88 881.75,-94 875.75,-94 875.75,-94 298.75,-94 298.75,-94 292.75,-94 286.75,-88 286.75,-82 286.75,-82 286.75,-20 286.75,-20 286.75,-14 292.75,-8 298.75,-8"/>
-<text xml:space="preserve" text-anchor="middle" x="587.25" y="-76.7" font-family="Noto Serif CJK SC" font-size="14.00">数据结构 &#160;datastruct/</text>
+<path fill="none" stroke="#b7c4d6" stroke-dasharray="5,2" d="M298.75,-8C298.75,-8 867.75,-8 867.75,-8 873.75,-8 879.75,-14 879.75,-20 879.75,-20 879.75,-82 879.75,-82 879.75,-88 873.75,-94 867.75,-94 867.75,-94 298.75,-94 298.75,-94 292.75,-94 286.75,-88 286.75,-82 286.75,-82 286.75,-20 286.75,-20 286.75,-14 292.75,-8 298.75,-8"/>
+<text xml:space="preserve" text-anchor="middle" x="583.25" y="-76.7" font-family="Noto Serif CJK SC" font-size="14.00">数据结构 &#160;datastruct/</text>
 </g>
 <g id="clust6" class="cluster">
 <title>cluster_persist</title>
@@ -332,28 +332,28 @@
 <!-- vec -->
 <g id="node22" class="node">
 <title>vec</title>
-<path fill="#f7f9fc" stroke="#7a8ca6" d="M781.75,-57C781.75,-57 711.75,-57 711.75,-57 705.75,-57 699.75,-51 699.75,-45 699.75,-45 699.75,-28 699.75,-28 699.75,-22 705.75,-16 711.75,-16 711.75,-16 781.75,-16 781.75,-16 787.75,-16 793.75,-22 793.75,-28 793.75,-28 793.75,-45 793.75,-45 793.75,-51 787.75,-57 781.75,-57"/>
-<text xml:space="preserve" text-anchor="middle" x="746.75" y="-42.55" font-family="Noto Serif CJK SC" font-size="11.00">vectorset</text>
-<text xml:space="preserve" text-anchor="middle" x="746.75" y="-26.05" font-family="Noto Serif CJK SC" font-size="11.00">Flat + 并行检索</text>
+<path fill="#f7f9fc" stroke="#7a8ca6" d="M773.25,-57C773.25,-57 712.25,-57 712.25,-57 706.25,-57 700.25,-51 700.25,-45 700.25,-45 700.25,-28 700.25,-28 700.25,-22 706.25,-16 712.25,-16 712.25,-16 773.25,-16 773.25,-16 779.25,-16 785.25,-22 785.25,-28 785.25,-28 785.25,-45 785.25,-45 785.25,-51 779.25,-57 773.25,-57"/>
+<text xml:space="preserve" text-anchor="middle" x="742.75" y="-42.55" font-family="Noto Serif CJK SC" font-size="11.00">vectorset</text>
+<text xml:space="preserve" text-anchor="middle" x="742.75" y="-26.05" font-family="Noto Serif CJK SC" font-size="11.00">Flat + HNSW</text>
 </g>
 <!-- db&#45;&gt;vec -->
 <g id="edge22" class="edge">
 <title>db&#45;&gt;vec</title>
-<path fill="none" stroke="#5b6b80" d="M628.81,-122.55C646.88,-114.76 666.78,-105.04 683.75,-94 696.48,-85.72 709.2,-74.92 719.85,-64.98"/>
-<polygon fill="#5b6b80" stroke="#5b6b80" points="722.01,-67.75 726.81,-58.3 717.17,-62.7 722.01,-67.75"/>
+<path fill="none" stroke="#5b6b80" d="M629.85,-122.51C647.71,-114.8 667.22,-105.14 683.75,-94 695.79,-85.89 707.63,-75.23 717.51,-65.36"/>
+<polygon fill="#5b6b80" stroke="#5b6b80" points="719.8,-68.03 724.25,-58.42 714.78,-63.15 719.8,-68.03"/>
 </g>
 <!-- lock -->
 <g id="node23" class="node">
 <title>lock</title>
-<path fill="#f7f9fc" stroke="#7a8ca6" d="M867.75,-57C867.75,-57 837.75,-57 837.75,-57 831.75,-57 825.75,-51 825.75,-45 825.75,-45 825.75,-28 825.75,-28 825.75,-22 831.75,-16 837.75,-16 837.75,-16 867.75,-16 867.75,-16 873.75,-16 879.75,-22 879.75,-28 879.75,-28 879.75,-45 879.75,-45 879.75,-51 873.75,-57 867.75,-57"/>
-<text xml:space="preserve" text-anchor="middle" x="852.75" y="-42.55" font-family="Noto Serif CJK SC" font-size="11.00">lock</text>
-<text xml:space="preserve" text-anchor="middle" x="852.75" y="-26.05" font-family="Noto Serif CJK SC" font-size="11.00">键级锁</text>
+<path fill="#f7f9fc" stroke="#7a8ca6" d="M859.75,-57C859.75,-57 829.75,-57 829.75,-57 823.75,-57 817.75,-51 817.75,-45 817.75,-45 817.75,-28 817.75,-28 817.75,-22 823.75,-16 829.75,-16 829.75,-16 859.75,-16 859.75,-16 865.75,-16 871.75,-22 871.75,-28 871.75,-28 871.75,-45 871.75,-45 871.75,-51 865.75,-57 859.75,-57"/>
+<text xml:space="preserve" text-anchor="middle" x="844.75" y="-42.55" font-family="Noto Serif CJK SC" font-size="11.00">lock</text>
+<text xml:space="preserve" text-anchor="middle" x="844.75" y="-26.05" font-family="Noto Serif CJK SC" font-size="11.00">键级锁</text>
 </g>
 <!-- db&#45;&gt;lock -->
 <g id="edge23" class="edge">
 <title>db&#45;&gt;lock</title>
-<path fill="none" stroke="#5b6b80" d="M640.74,-134.22C699.91,-125.76 782.11,-111.42 809.75,-94 820.42,-87.28 829.43,-76.9 836.4,-66.87"/>
-<polygon fill="#5b6b80" stroke="#5b6b80" points="839.15,-69.06 841.63,-58.76 833.27,-65.27 839.15,-69.06"/>
+<path fill="none" stroke="#5b6b80" d="M640.66,-140.48C688.47,-136.29 753.31,-124.76 801.75,-94 812.4,-87.24 821.4,-76.86 828.37,-66.83"/>
+<polygon fill="#5b6b80" stroke="#5b6b80" points="831.12,-69.03 833.61,-58.73 825.24,-65.23 831.12,-69.03"/>
 </g>
 <!-- cluster&#45;&gt;client -->
 <g id="edge33" class="edge">

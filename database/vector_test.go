@@ -1,6 +1,7 @@
 package database
 
 import (
+	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
@@ -122,6 +123,21 @@ func TestVInfo(t *testing.T) {
 	}
 	if string(args[0]) != "dim" || string(args[1]) != "3" || string(args[3]) != "1" || string(args[5]) != "flat" {
 		t.Fatalf("unexpected VINFO: %q", args)
+	}
+
+	// 超过阈值后 VINFO 应报告 hnsw
+	hnswKey := "vs:info:hnsw"
+	for i := 0; i < 2100; i++ {
+		vec := fmt.Sprintf("%d,0", i%7+1)
+		testDB.Exec(nil, utils.ToCmdLine("VADD", hnswKey, fmt.Sprintf("e%d", i), vec))
+	}
+	args = mustMultiBulk(t, testDB.Exec(nil, utils.ToCmdLine("VINFO", hnswKey)))
+	if string(args[5]) != "hnsw" || string(args[3]) != "2100" {
+		t.Fatalf("unexpected HNSW VINFO: %q", args)
+	}
+	results := mustMultiBulk(t, testDB.Exec(nil, utils.ToCmdLine("VSEARCH", hnswKey, "1,0", "KNN", "5")))
+	if len(results) != 5 {
+		t.Fatalf("unexpected HNSW search results: %q", results)
 	}
 }
 

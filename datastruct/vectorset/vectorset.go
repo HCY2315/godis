@@ -385,11 +385,31 @@ func cosine(a, b []float32, normA, normB float64) float64 {
 	if normA == 0 || normB == 0 {
 		return 0
 	}
-	var dot float32
-	for i := range a {
-		dot += a[i] * b[i]
+	return float64(dot32(a, b)) / (normA * normB)
+}
+
+// dot32 —— 4 路展开的点积。
+//
+// 单个累加器会形成循环依赖，CPU 的浮点流水线无法充分并行；拆成 4 个
+// 独立累加器后，编译器可以交错发射乘加指令。HNSW 每次查询要做上千次
+// 距离计算，这是最热的内层循环。
+func dot32(a, b []float32) float32 {
+	n := len(a)
+	if len(b) < n {
+		n = len(b)
 	}
-	return float64(dot) / (normA * normB)
+	var s0, s1, s2, s3 float32
+	i := 0
+	for ; i+4 <= n; i += 4 {
+		s0 += a[i] * b[i]
+		s1 += a[i+1] * b[i+1]
+		s2 += a[i+2] * b[i+2]
+		s3 += a[i+3] * b[i+3]
+	}
+	for ; i < n; i++ {
+		s0 += a[i] * b[i]
+	}
+	return (s0 + s1) + (s2 + s3)
 }
 
 // better —— a 是否优于 b：分数高者优先；同分时元素名字典序小者优先，

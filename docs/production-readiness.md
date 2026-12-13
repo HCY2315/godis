@@ -36,7 +36,7 @@
 | RESP3 / 客户端缓存 | 有 | **无** | 新客户端高级特性不可用 |
 | ACL 用户权限 | 有 | **无** | 多租户、最小权限无法落地 |
 | TLS | 有 | **无** | 公网/跨机房必须加代理或 stunnel |
-| Modules / Vector | 有 | **无** | AI 向量检索需自研（见 `docs/ai-direction.md`） |
+| Modules / Vector | 有 | 自研 Vector Set（Flat + HNSW），语法与 Redis 不同 | AI 检索可用，但客户端需适配（见 `docs/ai-direction.md`） |
 | 命令覆盖 | 200+ | 常用子集 | 冷门命令需逐个确认 |
 | 主从协议 | PSYNC2 | PSYNC 子集 | 不能与原生 Redis 混部 |
 
@@ -82,7 +82,7 @@
 1. **P0 稳定性**：长稳、跨机故障演练、内存上限与 GC 调参、大 key 治理；
 2. **P1 运维**：TLS、ACL、慢日志聚合、自动备份、滚动升级脚本；
 3. **P2 兼容**：Lua（可用 gopher-lua）、RESP3、更多命令；
-4. **P3 差异化**：向量检索 / AI 原生能力（见 `docs/ai-direction.md`）。
+4. **P3 差异化**：向量检索已落地（Flat + HNSW），下一步 MCP / 语义缓存 / 运维 Copilot。
 
 > 一句话：Godis 现在更像「可控、可改、性能足够」的自研缓存底座，
 > 而不是「Redis 的等价替代品」。把它放在能接受最终一致与人工兜底的位置，才是安全的用法。

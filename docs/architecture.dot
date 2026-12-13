@@ -65,7 +65,7 @@ digraph godis {
         qlist [label="list\nquicklist"];
         sset  [label="sortedset\n跳表 + 字典"];
         set   [label="set / bitmap"];
-        vec   [label="vectorset\nFlat + 并行检索"];
+        vec   [label="vectorset\nFlat + HNSW"];
         lock  [label="lock\n键级锁"];
     }
 

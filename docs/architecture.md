@@ -67,7 +67,7 @@ flowchart TB
         LIST[list quicklist]
         ZSET[sortedset 跳表]
         SET[set / bitmap]
-        VEC[vectorset Flat 向量]
+        VEC[vectorset Flat + HNSW]
         LOCK[lock 键级锁]
     end
 
@@ -232,7 +232,7 @@ redis/
   server/std/           协程模型服务端
   server/gnet/          事件驱动模型服务端
 database/               单机存储引擎（命令、TTL、事务、复制、持久化）
-datastruct/             dict / list(quicklist) / set / sortedset(跳表) / vectorset(Flat) / bitmap / lock
+datastruct/             dict / list(quicklist) / set / sortedset(跳表) / vectorset(Flat + HNSW) / bitmap / lock
 aof/                    AOF 持久化、重写、RDB 生成
 cluster/                集群（core / raft / commands）
 pubsub/                 发布订阅
