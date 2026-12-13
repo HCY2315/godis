@@ -32,8 +32,8 @@
 </g>
 <g id="clust5" class="cluster">
 <title>cluster_ds</title>
-<path fill="none" stroke="#b7c4d6" stroke-dasharray="5,2" d="M353.75,-8C353.75,-8 804.75,-8 804.75,-8 810.75,-8 816.75,-14 816.75,-20 816.75,-20 816.75,-82 816.75,-82 816.75,-88 810.75,-94 804.75,-94 804.75,-94 353.75,-94 353.75,-94 347.75,-94 341.75,-88 341.75,-82 341.75,-82 341.75,-20 341.75,-20 341.75,-14 347.75,-8 353.75,-8"/>
-<text xml:space="preserve" text-anchor="middle" x="579.25" y="-76.7" font-family="Noto Serif CJK SC" font-size="14.00">数据结构 &#160;datastruct/</text>
+<path fill="none" stroke="#b7c4d6" stroke-dasharray="5,2" d="M298.75,-8C298.75,-8 875.75,-8 875.75,-8 881.75,-8 887.75,-14 887.75,-20 887.75,-20 887.75,-82 887.75,-82 887.75,-88 881.75,-94 875.75,-94 875.75,-94 298.75,-94 298.75,-94 292.75,-94 286.75,-88 286.75,-82 286.75,-82 286.75,-20 286.75,-20 286.75,-14 292.75,-8 298.75,-8"/>
+<text xml:space="preserve" text-anchor="middle" x="587.25" y="-76.7" font-family="Noto Serif CJK SC" font-size="14.00">数据结构 &#160;datastruct/</text>
 </g>
 <g id="clust6" class="cluster">
 <title>cluster_persist</title>
@@ -235,32 +235,32 @@
 <text xml:space="preserve" text-anchor="middle" x="691.75" y="-215.05" font-family="Noto Serif CJK SC" font-size="11.00">主从复制 master/slave</text>
 </g>
 <!-- server&#45;&gt;repl -->
-<g id="edge26" class="edge">
+<g id="edge27" class="edge">
 <title>server&#45;&gt;repl</title>
 <path fill="none" stroke="#5b6b80" d="M695,-311.75C694.42,-296.5 693.6,-275.1 692.93,-257.57"/>
 <polygon fill="#5b6b80" stroke="#5b6b80" points="696.43,-257.53 692.56,-247.67 689.44,-257.8 696.43,-257.53"/>
 </g>
 <!-- persister -->
-<g id="node23" class="node">
+<g id="node24" class="node">
 <title>persister</title>
 <path fill="#f7f9fc" stroke="#7a8ca6" d="M882.75,-246C882.75,-246 800.75,-246 800.75,-246 794.75,-246 788.75,-240 788.75,-234 788.75,-234 788.75,-217 788.75,-217 788.75,-211 794.75,-205 800.75,-205 800.75,-205 882.75,-205 882.75,-205 888.75,-205 894.75,-211 894.75,-217 894.75,-217 894.75,-234 894.75,-234 894.75,-240 888.75,-246 882.75,-246"/>
 <text xml:space="preserve" text-anchor="middle" x="841.75" y="-231.55" font-family="Noto Serif CJK SC" font-size="11.00">Persister</text>
 <text xml:space="preserve" text-anchor="middle" x="841.75" y="-215.05" font-family="Noto Serif CJK SC" font-size="11.00">AOF 落盘 + fsync</text>
 </g>
 <!-- server&#45;&gt;persister -->
-<g id="edge23" class="edge">
+<g id="edge24" class="edge">
 <title>server&#45;&gt;persister</title>
 <path fill="none" stroke="#5b6b80" d="M729.32,-311.61C743.04,-303.16 758.9,-292.97 772.75,-283 785.47,-273.84 798.91,-263.1 810.52,-253.45"/>
 <polygon fill="#5b6b80" stroke="#5b6b80" points="812.43,-256.41 817.84,-247.3 807.93,-251.05 812.43,-256.41"/>
 </g>
 <!-- pubsub -->
-<g id="node26" class="node">
+<g id="node27" class="node">
 <title>pubsub</title>
 <path fill="#f3e8f7" stroke="#7a8ca6" d="M1194,-243.5C1194,-243.5 1113.5,-243.5 1113.5,-243.5 1107.5,-243.5 1101.5,-237.5 1101.5,-231.5 1101.5,-231.5 1101.5,-219.5 1101.5,-219.5 1101.5,-213.5 1107.5,-207.5 1113.5,-207.5 1113.5,-207.5 1194,-207.5 1194,-207.5 1200,-207.5 1206,-213.5 1206,-219.5 1206,-219.5 1206,-231.5 1206,-231.5 1206,-237.5 1200,-243.5 1194,-243.5"/>
 <text xml:space="preserve" text-anchor="middle" x="1153.75" y="-223.3" font-family="Noto Serif CJK SC" font-size="11.00">pubsub 发布订阅</text>
 </g>
 <!-- server&#45;&gt;pubsub -->
-<g id="edge33" class="edge">
+<g id="edge34" class="edge">
 <title>server&#45;&gt;pubsub</title>
 <path fill="none" stroke="#5b6b80" stroke-dasharray="5,2" d="M752.69,-321.68C787.09,-315.98 831.85,-308.97 871.75,-304 921.8,-297.77 1052.14,-304.54 1097.75,-283 1112.24,-276.16 1125.09,-263.92 1134.82,-252.57"/>
 <polygon fill="#5b6b80" stroke="#5b6b80" points="1137.4,-254.94 1140.97,-244.97 1131.96,-250.54 1137.4,-254.94"/>
@@ -281,76 +281,89 @@
 <!-- dict -->
 <g id="node18" class="node">
 <title>dict</title>
-<path fill="#f7f9fc" stroke="#7a8ca6" d="M399.25,-57C399.25,-57 362.25,-57 362.25,-57 356.25,-57 350.25,-51 350.25,-45 350.25,-45 350.25,-28 350.25,-28 350.25,-22 356.25,-16 362.25,-16 362.25,-16 399.25,-16 399.25,-16 405.25,-16 411.25,-22 411.25,-28 411.25,-28 411.25,-45 411.25,-45 411.25,-51 405.25,-57 399.25,-57"/>
-<text xml:space="preserve" text-anchor="middle" x="380.75" y="-42.55" font-family="Noto Serif CJK SC" font-size="11.00">dict</text>
-<text xml:space="preserve" text-anchor="middle" x="380.75" y="-26.05" font-family="Noto Serif CJK SC" font-size="11.00">并发哈希</text>
+<path fill="#f7f9fc" stroke="#7a8ca6" d="M344.25,-57C344.25,-57 307.25,-57 307.25,-57 301.25,-57 295.25,-51 295.25,-45 295.25,-45 295.25,-28 295.25,-28 295.25,-22 301.25,-16 307.25,-16 307.25,-16 344.25,-16 344.25,-16 350.25,-16 356.25,-22 356.25,-28 356.25,-28 356.25,-45 356.25,-45 356.25,-51 350.25,-57 344.25,-57"/>
+<text xml:space="preserve" text-anchor="middle" x="325.75" y="-42.55" font-family="Noto Serif CJK SC" font-size="11.00">dict</text>
+<text xml:space="preserve" text-anchor="middle" x="325.75" y="-26.05" font-family="Noto Serif CJK SC" font-size="11.00">并发哈希</text>
 </g>
 <!-- db&#45;&gt;dict -->
 <g id="edge18" class="edge">
 <title>db&#45;&gt;dict</title>
-<path fill="none" stroke="#5b6b80" d="M510.84,-129.98C483.26,-122.57 451.77,-111.15 426.75,-94 416.16,-86.74 406.73,-76.34 399.21,-66.45"/>
-<polygon fill="#5b6b80" stroke="#5b6b80" points="402.16,-64.56 393.49,-58.46 396.47,-68.63 402.16,-64.56"/>
+<path fill="none" stroke="#5b6b80" d="M510.94,-137.87C468.64,-132.36 413.69,-120.32 371.75,-94 360.79,-87.12 351.24,-76.72 343.73,-66.7"/>
+<polygon fill="#5b6b80" stroke="#5b6b80" points="346.65,-64.77 338.04,-58.59 340.92,-68.79 346.65,-64.77"/>
 </g>
 <!-- qlist -->
 <g id="node19" class="node">
 <title>qlist</title>
-<path fill="#f7f9fc" stroke="#7a8ca6" d="M494.38,-57C494.38,-57 455.12,-57 455.12,-57 449.12,-57 443.12,-51 443.12,-45 443.12,-45 443.12,-28 443.12,-28 443.12,-22 449.12,-16 455.12,-16 455.12,-16 494.38,-16 494.38,-16 500.38,-16 506.38,-22 506.38,-28 506.38,-28 506.38,-45 506.38,-45 506.38,-51 500.38,-57 494.38,-57"/>
-<text xml:space="preserve" text-anchor="middle" x="474.75" y="-42.55" font-family="Noto Serif CJK SC" font-size="11.00">list</text>
-<text xml:space="preserve" text-anchor="middle" x="474.75" y="-26.05" font-family="Noto Serif CJK SC" font-size="11.00">quicklist</text>
+<path fill="#f7f9fc" stroke="#7a8ca6" d="M439.38,-57C439.38,-57 400.12,-57 400.12,-57 394.12,-57 388.12,-51 388.12,-45 388.12,-45 388.12,-28 388.12,-28 388.12,-22 394.12,-16 400.12,-16 400.12,-16 439.38,-16 439.38,-16 445.38,-16 451.38,-22 451.38,-28 451.38,-28 451.38,-45 451.38,-45 451.38,-51 445.38,-57 439.38,-57"/>
+<text xml:space="preserve" text-anchor="middle" x="419.75" y="-42.55" font-family="Noto Serif CJK SC" font-size="11.00">list</text>
+<text xml:space="preserve" text-anchor="middle" x="419.75" y="-26.05" font-family="Noto Serif CJK SC" font-size="11.00">quicklist</text>
 </g>
 <!-- db&#45;&gt;qlist -->
 <g id="edge19" class="edge">
 <title>db&#45;&gt;qlist</title>
-<path fill="none" stroke="#5b6b80" d="M552.73,-122.57C543.19,-114.03 532.18,-103.79 522.75,-94 514.31,-85.24 505.56,-75.25 497.88,-66.13"/>
-<polygon fill="#5b6b80" stroke="#5b6b80" points="500.66,-64 491.57,-58.54 495.27,-68.47 500.66,-64"/>
+<path fill="none" stroke="#5b6b80" d="M518.74,-122.52C501.46,-115.02 483.03,-105.48 467.75,-94 457.46,-86.27 447.88,-75.95 440.03,-66.25"/>
+<polygon fill="#5b6b80" stroke="#5b6b80" points="442.88,-64.21 433.99,-58.44 437.34,-68.49 442.88,-64.21"/>
 </g>
 <!-- sset -->
 <g id="node20" class="node">
 <title>sset</title>
-<path fill="#f7f9fc" stroke="#7a8ca6" d="M600.62,-57C600.62,-57 550.88,-57 550.88,-57 544.88,-57 538.88,-51 538.88,-45 538.88,-45 538.88,-28 538.88,-28 538.88,-22 544.88,-16 550.88,-16 550.88,-16 600.62,-16 600.62,-16 606.62,-16 612.62,-22 612.62,-28 612.62,-28 612.62,-45 612.62,-45 612.62,-51 606.62,-57 600.62,-57"/>
-<text xml:space="preserve" text-anchor="middle" x="575.75" y="-42.55" font-family="Noto Serif CJK SC" font-size="11.00">sortedset</text>
-<text xml:space="preserve" text-anchor="middle" x="575.75" y="-26.05" font-family="Noto Serif CJK SC" font-size="11.00">跳表 + 字典</text>
+<path fill="#f7f9fc" stroke="#7a8ca6" d="M545.62,-57C545.62,-57 495.88,-57 495.88,-57 489.88,-57 483.88,-51 483.88,-45 483.88,-45 483.88,-28 483.88,-28 483.88,-22 489.88,-16 495.88,-16 495.88,-16 545.62,-16 545.62,-16 551.62,-16 557.62,-22 557.62,-28 557.62,-28 557.62,-45 557.62,-45 557.62,-51 551.62,-57 545.62,-57"/>
+<text xml:space="preserve" text-anchor="middle" x="520.75" y="-42.55" font-family="Noto Serif CJK SC" font-size="11.00">sortedset</text>
+<text xml:space="preserve" text-anchor="middle" x="520.75" y="-26.05" font-family="Noto Serif CJK SC" font-size="11.00">跳表 + 字典</text>
 </g>
 <!-- db&#45;&gt;sset -->
 <g id="edge20" class="edge">
 <title>db&#45;&gt;sset</title>
-<path fill="none" stroke="#5b6b80" d="M575.75,-122.75C575.75,-107.5 575.75,-86.1 575.75,-68.57"/>
-<polygon fill="#5b6b80" stroke="#5b6b80" points="579.25,-68.67 575.75,-58.67 572.25,-68.67 579.25,-68.67"/>
+<path fill="none" stroke="#5b6b80" d="M565.4,-122.75C557.22,-107.13 545.67,-85.07 536.36,-67.31"/>
+<polygon fill="#5b6b80" stroke="#5b6b80" points="539.49,-65.74 531.75,-58.5 533.29,-68.98 539.49,-65.74"/>
 </g>
 <!-- set -->
 <g id="node21" class="node">
 <title>set</title>
-<path fill="#f7f9fc" stroke="#7a8ca6" d="M710.88,-54.5C710.88,-54.5 656.62,-54.5 656.62,-54.5 650.62,-54.5 644.62,-48.5 644.62,-42.5 644.62,-42.5 644.62,-30.5 644.62,-30.5 644.62,-24.5 650.62,-18.5 656.62,-18.5 656.62,-18.5 710.88,-18.5 710.88,-18.5 716.88,-18.5 722.88,-24.5 722.88,-30.5 722.88,-30.5 722.88,-42.5 722.88,-42.5 722.88,-48.5 716.88,-54.5 710.88,-54.5"/>
-<text xml:space="preserve" text-anchor="middle" x="683.75" y="-34.3" font-family="Noto Serif CJK SC" font-size="11.00">set / bitmap</text>
+<path fill="#f7f9fc" stroke="#7a8ca6" d="M655.88,-54.5C655.88,-54.5 601.62,-54.5 601.62,-54.5 595.62,-54.5 589.62,-48.5 589.62,-42.5 589.62,-42.5 589.62,-30.5 589.62,-30.5 589.62,-24.5 595.62,-18.5 601.62,-18.5 601.62,-18.5 655.88,-18.5 655.88,-18.5 661.88,-18.5 667.88,-24.5 667.88,-30.5 667.88,-30.5 667.88,-42.5 667.88,-42.5 667.88,-48.5 661.88,-54.5 655.88,-54.5"/>
+<text xml:space="preserve" text-anchor="middle" x="628.75" y="-34.3" font-family="Noto Serif CJK SC" font-size="11.00">set / bitmap</text>
 </g>
 <!-- db&#45;&gt;set -->
 <g id="edge21" class="edge">
 <title>db&#45;&gt;set</title>
-<path fill="none" stroke="#5b6b80" d="M597.93,-122.72C607.53,-114.04 618.81,-103.64 628.75,-94 639.01,-84.05 650.05,-72.82 659.53,-63"/>
-<polygon fill="#5b6b80" stroke="#5b6b80" points="661.94,-65.54 666.35,-55.9 656.9,-60.69 661.94,-65.54"/>
+<path fill="none" stroke="#5b6b80" d="M585.72,-122.75C593.95,-106.44 605.73,-83.11 614.88,-64.97"/>
+<polygon fill="#5b6b80" stroke="#5b6b80" points="617.99,-66.58 619.37,-56.08 611.74,-63.43 617.99,-66.58"/>
+</g>
+<!-- vec -->
+<g id="node22" class="node">
+<title>vec</title>
+<path fill="#f7f9fc" stroke="#7a8ca6" d="M781.75,-57C781.75,-57 711.75,-57 711.75,-57 705.75,-57 699.75,-51 699.75,-45 699.75,-45 699.75,-28 699.75,-28 699.75,-22 705.75,-16 711.75,-16 711.75,-16 781.75,-16 781.75,-16 787.75,-16 793.75,-22 793.75,-28 793.75,-28 793.75,-45 793.75,-45 793.75,-51 787.75,-57 781.75,-57"/>
+<text xml:space="preserve" text-anchor="middle" x="746.75" y="-42.55" font-family="Noto Serif CJK SC" font-size="11.00">vectorset</text>
+<text xml:space="preserve" text-anchor="middle" x="746.75" y="-26.05" font-family="Noto Serif CJK SC" font-size="11.00">Flat + 并行检索</text>
+</g>
+<!-- db&#45;&gt;vec -->
+<g id="edge22" class="edge">
+<title>db&#45;&gt;vec</title>
+<path fill="none" stroke="#5b6b80" d="M628.81,-122.55C646.88,-114.76 666.78,-105.04 683.75,-94 696.48,-85.72 709.2,-74.92 719.85,-64.98"/>
+<polygon fill="#5b6b80" stroke="#5b6b80" points="722.01,-67.75 726.81,-58.3 717.17,-62.7 722.01,-67.75"/>
 </g>
 <!-- lock -->
-<g id="node22" class="node">
+<g id="node23" class="node">
 <title>lock</title>
-<path fill="#f7f9fc" stroke="#7a8ca6" d="M796.75,-57C796.75,-57 766.75,-57 766.75,-57 760.75,-57 754.75,-51 754.75,-45 754.75,-45 754.75,-28 754.75,-28 754.75,-22 760.75,-16 766.75,-16 766.75,-16 796.75,-16 796.75,-16 802.75,-16 808.75,-22 808.75,-28 808.75,-28 808.75,-45 808.75,-45 808.75,-51 802.75,-57 796.75,-57"/>
-<text xml:space="preserve" text-anchor="middle" x="781.75" y="-42.55" font-family="Noto Serif CJK SC" font-size="11.00">lock</text>
-<text xml:space="preserve" text-anchor="middle" x="781.75" y="-26.05" font-family="Noto Serif CJK SC" font-size="11.00">键级锁</text>
+<path fill="#f7f9fc" stroke="#7a8ca6" d="M867.75,-57C867.75,-57 837.75,-57 837.75,-57 831.75,-57 825.75,-51 825.75,-45 825.75,-45 825.75,-28 825.75,-28 825.75,-22 831.75,-16 837.75,-16 837.75,-16 867.75,-16 867.75,-16 873.75,-16 879.75,-22 879.75,-28 879.75,-28 879.75,-45 879.75,-45 879.75,-51 873.75,-57 867.75,-57"/>
+<text xml:space="preserve" text-anchor="middle" x="852.75" y="-42.55" font-family="Noto Serif CJK SC" font-size="11.00">lock</text>
+<text xml:space="preserve" text-anchor="middle" x="852.75" y="-26.05" font-family="Noto Serif CJK SC" font-size="11.00">键级锁</text>
 </g>
 <!-- db&#45;&gt;lock -->
-<g id="edge22" class="edge">
+<g id="edge23" class="edge">
 <title>db&#45;&gt;lock</title>
-<path fill="none" stroke="#5b6b80" d="M640.6,-132.95C672.28,-125.96 709.72,-114.06 738.75,-94 748.94,-86.96 757.76,-76.74 764.71,-66.92"/>
-<polygon fill="#5b6b80" stroke="#5b6b80" points="767.59,-68.9 770.18,-58.63 761.75,-65.04 767.59,-68.9"/>
+<path fill="none" stroke="#5b6b80" d="M640.74,-134.22C699.91,-125.76 782.11,-111.42 809.75,-94 820.42,-87.28 829.43,-76.9 836.4,-66.87"/>
+<polygon fill="#5b6b80" stroke="#5b6b80" points="839.15,-69.06 841.63,-58.76 833.27,-65.27 839.15,-69.06"/>
 </g>
 <!-- cluster&#45;&gt;client -->
-<g id="edge32" class="edge">
+<g id="edge33" class="edge">
 <title>cluster&#45;&gt;client</title>
 <path fill="none" stroke="#5b6b80" stroke-dasharray="1,5" d="M969.81,-472.84C966.88,-513.77 954.86,-608.61 905.75,-667 829.81,-757.28 780.74,-749.43 668.75,-786.5 665.37,-787.62 595.53,-799.71 534.2,-810.23"/>
 <polygon fill="#5b6b80" stroke="#5b6b80" points="533.62,-806.77 524.35,-811.91 534.8,-813.67 533.62,-806.77"/>
 <text xml:space="preserve" text-anchor="middle" x="951.17" y="-658.45" font-family="Noto Serif CJK SC" font-size="9.00">Relay 转发到对端</text>
 </g>
 <!-- cluster&#45;&gt;server -->
-<g id="edge31" class="edge">
+<g id="edge32" class="edge">
 <title>cluster&#45;&gt;server</title>
 <path fill="none" stroke="#5b6b80" stroke-dasharray="1,5" d="M907.69,-445.53C850.87,-439.59 772.39,-428.61 746.5,-411.5 728.98,-399.92 716.16,-379.98 707.79,-363.16"/>
 <polygon fill="#5b6b80" stroke="#5b6b80" points="711.19,-362.16 703.79,-354.57 704.84,-365.11 711.19,-362.16"/>
@@ -364,7 +377,7 @@
 <text xml:space="preserve" text-anchor="middle" x="970.75" y="-322.05" font-family="Noto Serif CJK SC" font-size="11.00">元数据共识（slot/节点/主从）</text>
 </g>
 <!-- cluster&#45;&gt;raftnode -->
-<g id="edge27" class="edge">
+<g id="edge28" class="edge">
 <title>cluster&#45;&gt;raftnode</title>
 <path fill="none" stroke="#5b6b80" d="M970.75,-431.07C970.75,-412.81 970.75,-385.5 970.75,-364.42"/>
 <polygon fill="#5b6b80" stroke="#5b6b80" points="974.25,-364.65 970.75,-354.65 967.25,-364.65 974.25,-364.65"/>
@@ -377,7 +390,7 @@
 <text xml:space="preserve" text-anchor="middle" x="1122.75" y="-322.05" font-family="Noto Serif CJK SC" font-size="11.00">跨节点事务</text>
 </g>
 <!-- cluster&#45;&gt;tcc -->
-<g id="edge28" class="edge">
+<g id="edge29" class="edge">
 <title>cluster&#45;&gt;tcc</title>
 <path fill="none" stroke="#5b6b80" d="M1008.05,-431.16C1027.29,-420.16 1050.67,-405.58 1069.75,-390 1080.04,-381.6 1090.28,-371.27 1098.97,-361.75"/>
 <polygon fill="#5b6b80" stroke="#5b6b80" points="1101.44,-364.24 1105.48,-354.45 1096.21,-359.59 1101.44,-364.24"/>
@@ -390,7 +403,7 @@
 <text xml:space="preserve" text-anchor="middle" x="1283.75" y="-322.05" font-family="Noto Serif CJK SC" font-size="11.00">心跳 · 故障转移（按 offset 选主）</text>
 </g>
 <!-- cluster&#45;&gt;replica -->
-<g id="edge29" class="edge">
+<g id="edge30" class="edge">
 <title>cluster&#45;&gt;replica</title>
 <path fill="none" stroke="#5b6b80" d="M1033.84,-435.42C1074.69,-424.54 1128.66,-408.64 1174.75,-390 1196.69,-381.12 1220.11,-369.32 1239.59,-358.79"/>
 <polygon fill="#5b6b80" stroke="#5b6b80" points="1241.26,-361.87 1248.35,-353.99 1237.9,-355.73 1241.26,-361.87"/>
@@ -403,57 +416,57 @@
 <text xml:space="preserve" text-anchor="middle" x="1481.75" y="-322.05" font-family="Noto Serif CJK SC" font-size="11.00">slot 迁移 + dirty key 补传</text>
 </g>
 <!-- cluster&#45;&gt;rebalance -->
-<g id="edge30" class="edge">
+<g id="edge31" class="edge">
 <title>cluster&#45;&gt;rebalance</title>
 <path fill="none" stroke="#5b6b80" d="M1033.91,-450.07C1118.24,-447 1271.09,-435.04 1392.75,-390 1412.08,-382.84 1431.63,-371.05 1447.46,-360.08"/>
 <polygon fill="#5b6b80" stroke="#5b6b80" points="1449.47,-362.95 1455.57,-354.29 1445.4,-357.25 1449.47,-362.95"/>
 </g>
 <!-- rewrite -->
-<g id="node24" class="node">
+<g id="node25" class="node">
 <title>rewrite</title>
 <path fill="#f7f9fc" stroke="#7a8ca6" d="M1073.25,-164C1073.25,-164 922.25,-164 922.25,-164 916.25,-164 910.25,-158 910.25,-152 910.25,-152 910.25,-135 910.25,-135 910.25,-129 916.25,-123 922.25,-123 922.25,-123 1073.25,-123 1073.25,-123 1079.25,-123 1085.25,-129 1085.25,-135 1085.25,-135 1085.25,-152 1085.25,-152 1085.25,-158 1079.25,-164 1073.25,-164"/>
 <text xml:space="preserve" text-anchor="middle" x="997.75" y="-149.55" font-family="Noto Serif CJK SC" font-size="11.00">rewrite</text>
 <text xml:space="preserve" text-anchor="middle" x="997.75" y="-133.05" font-family="Noto Serif CJK SC" font-size="11.00">重写（tmp→fsync→rename）</text>
 </g>
 <!-- persister&#45;&gt;rewrite -->
-<g id="edge24" class="edge">
+<g id="edge25" class="edge">
 <title>persister&#45;&gt;rewrite</title>
 <path fill="none" stroke="#5b6b80" d="M880.71,-204.52C901.36,-193.93 926.92,-180.82 948.88,-169.56"/>
 <polygon fill="#5b6b80" stroke="#5b6b80" points="950.37,-172.73 957.67,-165.06 947.17,-166.5 950.37,-172.73"/>
 </g>
 <!-- rdb -->
-<g id="node25" class="node">
+<g id="node26" class="node">
 <title>rdb</title>
 <path fill="#f7f9fc" stroke="#7a8ca6" d="M866.25,-164C866.25,-164 793.25,-164 793.25,-164 787.25,-164 781.25,-158 781.25,-152 781.25,-152 781.25,-135 781.25,-135 781.25,-129 787.25,-123 793.25,-123 793.25,-123 866.25,-123 866.25,-123 872.25,-123 878.25,-129 878.25,-135 878.25,-135 878.25,-152 878.25,-152 878.25,-158 872.25,-164 866.25,-164"/>
 <text xml:space="preserve" text-anchor="middle" x="829.75" y="-149.55" font-family="Noto Serif CJK SC" font-size="11.00">rdb</text>
 <text xml:space="preserve" text-anchor="middle" x="829.75" y="-133.05" font-family="Noto Serif CJK SC" font-size="11.00">RDB 生成 / 加载</text>
 </g>
 <!-- persister&#45;&gt;rdb -->
-<g id="edge25" class="edge">
+<g id="edge26" class="edge">
 <title>persister&#45;&gt;rdb</title>
 <path fill="none" stroke="#5b6b80" d="M838.78,-204.72C837.47,-195.97 835.9,-185.47 834.43,-175.71"/>
 <polygon fill="#5b6b80" stroke="#5b6b80" points="837.89,-175.19 832.95,-165.82 830.97,-176.23 837.89,-175.19"/>
 </g>
 <!-- config -->
-<g id="node27" class="node">
+<g id="node28" class="node">
 <title>config</title>
 <path fill="#f3e8f7" stroke="#7a8ca6" d="M1023.38,-845C1023.38,-845 972.12,-845 972.12,-845 966.12,-845 960.12,-839 960.12,-833 960.12,-833 960.12,-821 960.12,-821 960.12,-815 966.12,-809 972.12,-809 972.12,-809 1023.38,-809 1023.38,-809 1029.38,-809 1035.38,-815 1035.38,-821 1035.38,-821 1035.38,-833 1035.38,-833 1035.38,-839 1029.38,-845 1023.38,-845"/>
 <text xml:space="preserve" text-anchor="middle" x="997.75" y="-824.8" font-family="Noto Serif CJK SC" font-size="11.00">config 配置</text>
 </g>
 <!-- config&#45;&gt;main -->
-<g id="edge34" class="edge">
+<g id="edge35" class="edge">
 <title>config&#45;&gt;main</title>
 <path fill="none" stroke="#5b6b80" stroke-dasharray="5,2" d="M963.07,-845.45C952.09,-850.37 939.69,-855.01 927.75,-857.5 855.22,-872.61 770.88,-860.61 711.73,-847.48"/>
 <polygon fill="#5b6b80" stroke="#5b6b80" points="712.62,-844.09 702.09,-845.27 711.06,-850.91 712.62,-844.09"/>
 </g>
 <!-- lib -->
-<g id="node28" class="node">
+<g id="node29" class="node">
 <title>lib</title>
 <path fill="#f3e8f7" stroke="#7a8ca6" d="M916.12,-845C916.12,-845 809.38,-845 809.38,-845 803.38,-845 797.38,-839 797.38,-833 797.38,-833 797.38,-821 797.38,-821 797.38,-815 803.38,-809 809.38,-809 809.38,-809 916.12,-809 916.12,-809 922.12,-809 928.12,-815 928.12,-821 928.12,-821 928.12,-833 928.12,-833 928.12,-839 922.12,-845 916.12,-845"/>
 <text xml:space="preserve" text-anchor="middle" x="862.75" y="-824.8" font-family="Noto Serif CJK SC" font-size="11.00">lib 日志/连接池/时间轮</text>
 </g>
 <!-- lib&#45;&gt;server -->
-<g id="edge35" class="edge">
+<g id="edge36" class="edge">
 <title>lib&#45;&gt;server</title>
 <path fill="none" stroke="#5b6b80" stroke-dasharray="5,2" d="M921.69,-808.54C1077.12,-761.18 1491.38,-626.03 1566.75,-509.5 1585.58,-480.39 1590.52,-456.73 1566.75,-431.5 1513.7,-375.19 947.79,-404.24 871.75,-390 832.61,-382.67 790.07,-369.17 756.62,-357.21"/>
 <polygon fill="#5b6b80" stroke="#5b6b80" points="758.11,-354.03 747.51,-353.91 755.72,-360.61 758.11,-354.03"/>

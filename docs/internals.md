@@ -69,6 +69,30 @@ gnet 内部维护「每核一个 event-loop」，`OnTraffic` 里同步完成解�
 | 分片字典 `dict.ConcurrentDict` | 数据本身线程安全 | N 个 shard，每片一把 `sync.RWMutex` |
 | 键级锁 `lock.Locks` | 保证「命令级原子性」 | key → FNV → 分片锁，多 key 时排序加锁 |
 
+### 2.4 向量集合：Flat 检索与并行
+
+`datastruct/vectorset` 是 AI 能力的第一块积木，P0 用 Flat（暴力精确）而不是 HNSW：
+
+- 一个 key 一个 `Set`，内部是 `element -> Entry{Vector, Meta, norm}`；
+- 写入时校验维度一致、拒绝 NaN/Inf，并预计算模长；
+- 检索用余弦相似度，先按 `FILTER` 过滤再算点积；
+- 每块维护大小为 k 的最小堆，避免为全量候选分配内存；
+- 元素数 ≥ 2000 时按 `GOMAXPROCS`（上限 16）分块并行，最后合并 top-k；
+- 点积用 `float32` 累加，768 维的误差约 1e-5，不影响排序。
+
+实测（i7-12700H，单机）：
+
+| 规模 | 单次 Top-10 |
+|---|---:|
+| 1 万 × 128 维 | ~0.56 ms |
+| 1 万 × 768 维 | ~1.7 ms |
+| 5 万 × 768 维 | ~7.2 ms |
+| 10 万 × 768 维 | ~13.9 ms |
+
+Flat 的复杂度是 O(n·d)，所以更大的集合必须走 HNSW（`docs/ai-direction.md`）。
+持久化上，`VADDM` 作为批量装载命令被 `EntityToCmd` 使用；RDB 则把向量集合编码成
+带 magic 前缀的 string，加载时再还原，避免扩展第三方 rdb 库的对象类型。
+
 ---
 
 ## 3. IO 与协议

@@ -65,6 +65,7 @@ digraph godis {
         qlist [label="list\nquicklist"];
         sset  [label="sortedset\n跳表 + 字典"];
         set   [label="set / bitmap"];
+        vec   [label="vectorset\nFlat + 并行检索"];
         lock  [label="lock\n键级锁"];
     }
 
@@ -103,7 +104,7 @@ digraph godis {
 
     server -> router;
     router -> db;
-    db -> dict; db -> qlist; db -> sset; db -> set; db -> lock;
+    db -> dict; db -> qlist; db -> sset; db -> set; db -> vec; db -> lock;
 
     server -> persister;
     persister -> rewrite;

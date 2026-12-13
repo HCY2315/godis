@@ -67,6 +67,7 @@ flowchart TB
         LIST[list quicklist]
         ZSET[sortedset 跳表]
         SET[set / bitmap]
+        VEC[vectorset Flat 向量]
         LOCK[lock 键级锁]
     end
 
@@ -87,7 +88,7 @@ flowchart TB
     DBIF -.实现.-> SRV
     DBIF -.实现.-> CLU
     SRV --> ROUTER --> DBOBJ
-    DBOBJ --> DICT & LIST & ZSET & SET & LOCK
+    DBOBJ --> DICT & LIST & ZSET & SET & VEC & LOCK
     SRV --> PER --> REW & RDB
     SRV --> REPL
     CLU --> RAFT & TCC & RM & RB
@@ -115,7 +116,7 @@ flowchart TB
 | 集群 | `cluster/core/` | slot 路由、Relay 转发、迁移、TCC、故障转移 | `Cluster` |
 | 集群 | `cluster/raft/` | Raft 元数据共识与 FSM | `Node`、`FSM` |
 | 集群 | `cluster/commands/` | 集群专属命令（mset/del/rename 的 TCC 版本等） | — |
-| 数据结构 | `datastruct/` | 并发哈希、quicklist、跳表、集合、位图、锁 | `dict.ConcurrentDict`、`sortedset.SortedSet` |
+| 数据结构 | `datastruct/` | 并发哈希、quicklist、跳表、集合、位图、向量集合、锁 | `dict.ConcurrentDict`、`sortedset.SortedSet`、`vectorset.Set` |
 | 持久化 | `aof/` | AOF 追加/重写/加载、RDB 生成 | `Persister`、`RewriteCtx` |
 | 支撑 | `pubsub/` | 发布订阅 | `Hub` |
 | 支撑 | `config/`、`lib/` | 配置解析、日志、连接池、时间轮、同步工具 | — |
@@ -231,7 +232,7 @@ redis/
   server/std/           协程模型服务端
   server/gnet/          事件驱动模型服务端
 database/               单机存储引擎（命令、TTL、事务、复制、持久化）
-datastruct/             dict / list(quicklist) / set / sortedset(跳表) / bitmap / lock
+datastruct/             dict / list(quicklist) / set / sortedset(跳表) / vectorset(Flat) / bitmap / lock
 aof/                    AOF 持久化、重写、RDB 生成
 cluster/                集群（core / raft / commands）
 pubsub/                 发布订阅
