@@ -79,6 +79,16 @@ func New(dim int) *Set {
 	}
 }
 
+// IndexType —— 返回当前检索路径："flat" 或 "hnsw"。
+func (s *Set) IndexType() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.index != nil && len(s.items) >= hnswThreshold {
+		return "hnsw"
+	}
+	return "flat"
+}
+
 // usingHNSW —— 当前检索是否走 HNSW（供测试与诊断使用）。
 func (s *Set) usingHNSW() bool {
 	s.mu.RLock()

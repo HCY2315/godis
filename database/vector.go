@@ -255,7 +255,7 @@ func execVInfo(db *DB, args [][]byte) redis.Reply {
 	return protocol.MakeMultiBulkReply([][]byte{
 		[]byte("dim"), []byte(strconv.Itoa(set.Dim())),
 		[]byte("count"), []byte(strconv.Itoa(set.Len())),
-		[]byte("index"), []byte("flat"),
+		[]byte("index"), []byte(set.IndexType()),
 		[]byte("metric"), []byte("cosine"),
 	})
 }

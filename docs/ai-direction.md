@@ -26,7 +26,7 @@
 
 ## 2. 能力路线图
 
-### P0：向量集合（Vector Set）—— 已落地（Flat）
+### P0：向量集合（Vector Set）—— 已落地（Flat + HNSW）
 
 目标：不引入外部向量库，Godis 自己提供近似最近邻检索。
 
@@ -46,33 +46,43 @@ VINFO key                                         # dim/count/index/metric
 
 | 部分 | 文件 |
 |---|---|
-| 数据结构与并行检索 | `datastruct/vectorset/vectorset.go` |
+| 数据结构 / Flat 并行检索 | `datastruct/vectorset/vectorset.go` |
+| HNSW 索引 | `datastruct/vectorset/hnsw.go` |
 | 命令解析与校验 | `database/vector.go` |
 | AOF 重写 / 集群迁移 | `aof/marshal.go`（`VADDM`） |
 | RDB 编解码 | `aof/rdb.go`、`database/persistence.go`（magic string） |
 | 集群路由 | `cluster/commands/default.go` |
 | 测试 | `datastruct/vectorset/*_test.go`、`database/vector_test.go`、`tests/e2e` |
 
-实测（i7-12700H，Top-10，单线程请求）：
+检索策略：
 
-| 规模 | 延迟 |
-|---|---:|
-| 1 万 × 128 维 | ~0.56 ms |
-| 1 万 × 768 维 | ~1.7 ms |
-| 5 万 × 768 维 | ~7.2 ms |
-| 10 万 × 768 维 | ~13.9 ms |
+- 元素数 < 2000：Flat 精确检索，小集合延迟更低；
+- 元素数 ≥ 2000：HNSW（M=16、efConstruction=64、efSearch=48）；
+- 图从第一个元素起增量维护，越过阈值时不会出现一次性构图停顿；
+- 删除是惰性墓碑，墓碑过多时重建；图不持久化，加载时按元素重建。
+
+实测（i7-12700H，Top-10）：
+
+| 规模 | Flat | HNSW |
+|---|---:|---:|
+| 1 万 × 128 维 | ~0.56 ms | 实测中 |
+| 1 万 × 768 维 | ~1.6 ms | 实测中 |
+| 5 万 × 768 维 | ~7.2 ms | 实测中 |
+| 10 万 × 768 维 | ~13.9 ms | 实测中 |
+
+召回率：随机数据 `recall@10 = 0.977`（3000 × 48 维，对照 Flat 精确结果）。
 
 边界（P0 已知限制）：
 
-- Flat 是 O(n·d)，100 万级集合必须等 HNSW；
-- `FILTER` 目前对每个候选解析一次 META JSON，适合低基数标签过滤，
-  复杂条件应在客户端做二次过滤；
-- 只支持 cosine，L2/IP 在 HNSW 阶段一起补；
+- HNSW 是近似检索，召回率与数据分布有关；对召回极其敏感的场景应调大
+  `efSearch` 或继续使用 Flat；
+- `FILTER` 在 HNSW 路径是「先取候选、再过滤」，高选择性过滤可能返回不足 k 条；
+- 只支持 cosine，L2/IP 尚未实现；
+- 惰性删除会让图里保留已删节点，墓碑超过 `4*live+4096` 才重建，
+  大量删除时内存不会立即下降；
 - RDB 里向量集合是带 magic 的 string，Redis 原生工具读出来是字符串（非向量）；
-- AOF 重写/RDB 目前把整个集合编码成一条 `VADDM`/一个 string，超大集合
-  （>10 万元素）会产生很大的单条命令，P0 先接受，HNSW 阶段再改成分块。
-
-HNSW 阶段目标：10 万 × 768 维 Top-10 p99 < 10ms，召回率 ≥ 0.95（对比 Flat）。
+- AOF 重写/RDB 把整个集合编码成一条 `VADDM`/一个 string，超大集合会产生大命令；
+- 构图参数目前是固定常量，尚未按数据规模自适应。
 
 ### P1：语义缓存（Semantic Cache）
 
