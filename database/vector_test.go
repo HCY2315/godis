@@ -56,6 +56,16 @@ func TestVAddAndVSearch(t *testing.T) {
 		t.Fatalf("unexpected WITHSCORES result: %q", args)
 	}
 
+	// EF 覆盖 HNSW 候选队列大小（Flat 路径忽略，但语法必须合法）
+	args = mustMultiBulk(t, testDB.Exec(nil, utils.ToCmdLine("VSEARCH", key, "1,0,0", "KNN", "2", "EF", "64")))
+	if len(args) != 2 || string(args[0]) != "a" {
+		t.Fatalf("unexpected EF result: %q", args)
+	}
+	reply := testDB.Exec(nil, utils.ToCmdLine("VSEARCH", key, "1,0,0", "KNN", "2", "EF", "0"))
+	if _, ok := reply.(protocol.ErrorReply); !ok {
+		t.Fatalf("expect invalid EF error, got %T", reply)
+	}
+
 	// FILTER 只返回 tag=x 的 a
 	args = mustMultiBulk(t, testDB.Exec(nil, utils.ToCmdLine("VSEARCH", key, "1,0,0", "KNN", "10", "FILTER", "tag", "x")))
 	if len(args) != 1 || string(args[0]) != "a" {

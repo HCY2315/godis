@@ -302,7 +302,7 @@ P=1：set 197,242、get 279,551（p50 <1ms，p99 ~3~4ms）。
 ### 7.8 向量检索（Flat + HNSW）
 
 `datastruct/vectorset` 的策略：元素数 < 2000 用 Flat（并行精确），≥ 2000 用 HNSW。
-HNSW 参数：M=16、Mmax0=32、efConstruction=32、efSearch=48。
+HNSW 参数：M=16、Mmax0=32、efConstruction=32、efSearch=96（可通过 `VSEARCH ... EF n` 覆盖）。
 
 纯检索微基准（Top-10，i7-12700H，单机，点积 4 路展开）：
 
@@ -318,7 +318,7 @@ HNSW 参数：M=16、Mmax0=32、efConstruction=32、efSearch=48。
 
 - Flat 用最多 16 个 worker 并行；HNSW 单次查询是单线程的，因此小规模下
   两者接近，规模越大 HNSW 优势越明显；
-- 随机数据 `recall@10 = 0.971`（3000 × 48 维，对照 Flat 精确结果）；
+- 随机数据 `recall@10 = 0.993`（3000 × 48 维）、`0.967`（2500 × 128 维）；
 - 10 万 × 768 维 Top-10 单次查询约 1.25 ms，已经满足 P1 目标（<10 ms）；
 - 点积用 float32 + 4 个累加器，768 维误差约 1e-5，只影响排序、不影响 top-k；
 - HNSW 构图是增量摊薄的，768 维单条插入约 1–3 ms，批量导入建议按 hashtag 分片；

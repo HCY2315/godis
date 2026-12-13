@@ -88,7 +88,7 @@ gnet 内部维护「每核一个 event-loop」，`OnTraffic` 里同步完成解�
 **HNSW 路径**（`hnsw.go`）：
 
 - 每个节点按指数分布随机获得层数，高层稀疏、第 0 层稠密；
-- 参数：`M=16`、`Mmax0=32`、`efConstruction=32`、`efSearch=48`；
+- 参数：`M=16`、`Mmax0=32`、`efConstruction=32`、`efSearch=96`；
 - 插入：从最高层贪心下降，每层用 efConstruction 搜索并选最近 M 个邻居，
   邻居超限时按距离剪枝；
 - 查询：先贪心下降到第 0 层，再用 efSearch 收集候选，结果按余弦排序；
@@ -108,7 +108,7 @@ gnet 内部维护「每核一个 event-loop」，`OnTraffic` 里同步完成解�
 | 5 万 × 768 维 | ~10.2 ms | ~1.7 ms |
 | 10 万 × 768 维 | ~13.5 ms | ~1.25 ms |
 
-随机数据下 `recall@10 = 0.971`（3000 × 48 维，对照 Flat 精确结果）。
+随机数据下 `recall@10 = 0.993`（3000 × 48 维）与 `0.967`（2500 × 128 维），对照 Flat 精确结果。
 点积 4 路展开后，HNSW 在 1 万规模已经追平/略胜 Flat；5 万规模领先 6 倍。
 
 持久化上，`VADDM` 作为批量装载命令被 `EntityToCmd` 使用；RDB 则把向量集合编码成

@@ -221,10 +221,12 @@ func TestHNSWRecall(t *testing.T) {
 		t.Fatal("search should use HNSW after threshold")
 	}
 
-	hit, total := 0, 0
+	hit, efHit, total := 0, 0, 0
+	entries := set.Entries()
 	for p := 0; p < probe; p++ {
 		q := randomVector(rnd, dim)
-		exact := searchFlatItems(set.Entries(), q, vectorNorm(q), k, nil)
+		qNorm := vectorNorm(q)
+		exact := searchFlatItems(entries, q, qNorm, k, nil)
 		got, err := set.Search(q, k, nil)
 		if err != nil {
 			t.Fatal(err)
@@ -247,13 +249,70 @@ func TestHNSWRecall(t *testing.T) {
 				hit++
 			}
 		}
+		// 调大 EF 应显著提升召回率
+		got, err = set.SearchWithEF(q, k, 256, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range got {
+			if _, ok := want[r.Element]; ok {
+				efHit++
+			}
+		}
 		total += k
 	}
 	recall := float64(hit) / float64(total)
 	if recall < 0.95 {
 		t.Fatalf("recall@%d = %.3f, want >= 0.95", k, recall)
 	}
-	t.Logf("recall@%d = %.4f", k, recall)
+	efRecall := float64(efHit) / float64(total)
+	if efRecall < 0.99 {
+		t.Fatalf("recall@%d with EF=256 = %.3f, want >= 0.99", k, efRecall)
+	}
+	t.Logf("recall@%d = %.4f, EF=256 recall = %.4f", k, recall, efRecall)
+}
+
+// TestHNSWRecallHighDim 验证更高维度（128）下召回率仍然达标，
+// 避免只在 48 维上“过拟合”参数。
+func TestHNSWRecallHighDim(t *testing.T) {
+	const (
+		dim   = 128
+		n     = 2500
+		k     = 10
+		probe = 30
+	)
+	rnd := rand.New(rand.NewSource(11))
+	set := New(dim)
+	for i := 0; i < n; i++ {
+		if _, err := set.Add(fmt.Sprintf("e%d", i), randomVector(rnd, dim), nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	entries := set.Entries()
+	hit, total := 0, 0
+	for p := 0; p < probe; p++ {
+		q := randomVector(rnd, dim)
+		exact := searchFlatItems(entries, q, vectorNorm(q), k, nil)
+		got, err := set.Search(q, k, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := make(map[string]struct{}, k)
+		for _, r := range exact {
+			want[r.Element] = struct{}{}
+		}
+		for _, r := range got {
+			if _, ok := want[r.Element]; ok {
+				hit++
+			}
+		}
+		total += k
+	}
+	recall := float64(hit) / float64(total)
+	if recall < 0.95 {
+		t.Fatalf("128-dim recall@%d = %.3f, want >= 0.95", k, recall)
+	}
+	t.Logf("128-dim recall@%d = %.4f", k, recall)
 }
 
 // TestHNSWDeleteOverwriteAndFallback 覆盖 HNSW 的三种维护路径：
