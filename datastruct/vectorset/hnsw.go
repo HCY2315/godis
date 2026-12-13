@@ -29,7 +29,7 @@ import (
 const (
 	hnswM              = 16 // 每个节点在高层保留的邻居数
 	hnswMMax0          = 32 // 第 0 层邻居数上限（通常取 2M）
-	hnswEfConstruction = 64 // 构图时的候选队列大小
+	hnswEfConstruction = 32 // 构图时的候选队列大小
 	hnswEfSearch       = 48 // 查询时的候选队列大小
 	hnswMaxLevel       = 32 // 层数上限，防止极端随机值
 )
