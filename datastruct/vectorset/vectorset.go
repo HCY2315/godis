@@ -243,6 +243,15 @@ func (s *Set) Entries() []*Entry {
 //
 // 图始终在后台增量维护，阈值只决定“用不用”，不触发一次性构图。
 func (s *Set) Search(query []float32, k int, filter func(*Entry) bool) ([]Result, error) {
+	return s.SearchWithEF(query, k, 0, filter)
+}
+
+// SearchWithEF —— 与 Search 相同，但允许覆盖 HNSW 的 efSearch。
+//
+// ef <= 0 时使用默认值（48）。调大 ef 会显著提高召回率、增加延迟；
+// 调小则相反。Flat 路径忽略该参数（精确检索不需要候选队列）。
+// 客户端通过 VSEARCH 的 EF 选项使用这个能力。
+func (s *Set) SearchWithEF(query []float32, k int, ef int, filter func(*Entry) bool) ([]Result, error) {
 	if len(query) != s.dim {
 		return nil, errors.New("query vector dimension mismatch")
 	}
@@ -271,7 +280,7 @@ func (s *Set) Search(query []float32, k int, filter func(*Entry) bool) ([]Result
 		}
 		// HNSW 检索全程持读锁：构图会修改邻居表，必须与查询互斥；
 		// 多个查询之间仍然是并行的（RWMutex 读锁共享）。
-		results := s.index.search(query, queryNorm, k, filter)
+		results := s.index.search(query, queryNorm, k, ef, filter)
 		s.mu.RUnlock()
 		return results, nil
 	}

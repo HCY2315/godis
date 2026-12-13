@@ -305,6 +305,7 @@ func execVSearch(db *DB, args [][]byte) redis.Reply {
 	}
 
 	k := -1
+	ef := 0
 	withScores := false
 	var filter func(*vectorset.Entry) bool
 	for i := 2; i < len(args); i++ {
@@ -320,12 +321,13 @@ func execVSearch(db *DB, args [][]byte) redis.Reply {
 			}
 			i++
 		case "EF":
-			// Flat 索引不需要 EF；接受但忽略，保证未来切 HNSW 时语法不变。
+			// HNSW 的候选队列大小：调大提高召回率，调小降低延迟。
 			if i+1 >= len(args) {
 				return &protocol.SyntaxErrReply{}
 			}
-			if _, err := strconv.Atoi(string(args[i+1])); err != nil {
-				return protocol.MakeErrReply("ERR EF must be an integer")
+			ef, err = strconv.Atoi(string(args[i+1]))
+			if err != nil || ef <= 0 {
+				return protocol.MakeErrReply("ERR EF must be a positive integer")
 			}
 			i++
 		case "FILTER":
@@ -352,7 +354,7 @@ func execVSearch(db *DB, args [][]byte) redis.Reply {
 			"ERR vector dimension mismatch: expect %d, got %d", set.Dim(), len(query)))
 	}
 
-	results, err := set.Search(query, k, filter)
+	results, err := set.SearchWithEF(query, k, ef, filter)
 	if err != nil {
 		return protocol.MakeErrReply("ERR " + err.Error())
 	}

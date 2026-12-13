@@ -247,7 +247,7 @@ func (h *hnsw) connect(from, to int32, level int, dist float32) {
 }
 
 // search —— HNSW 查询。调用方必须持有 Set 的读锁。
-func (h *hnsw) search(query []float32, qNorm float64, k int, filter func(*Entry) bool) []Result {
+func (h *hnsw) search(query []float32, qNorm float64, k int, efParam int, filter func(*Entry) bool) []Result {
 	if h.entryPoint < 0 || k <= 0 {
 		return nil
 	}
@@ -262,6 +262,9 @@ func (h *hnsw) search(query []float32, qNorm float64, k int, filter func(*Entry)
 	// 2. 第 0 层用 ef 收集候选；墓碑/过滤可能导致存活结果不足 k，
 	//    此时逐步放大 ef 重试，最多到图规模。
 	ef := hnswEfSearch
+	if efParam > ef {
+		ef = efParam
+	}
 	if ef < k {
 		ef = k
 	}
