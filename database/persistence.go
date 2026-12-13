@@ -16,6 +16,7 @@ import (
 	List "github.com/hdt3213/godis/datastruct/list"
 	HashSet "github.com/hdt3213/godis/datastruct/set"
 	SortedSet "github.com/hdt3213/godis/datastruct/sortedset"
+	"github.com/hdt3213/godis/datastruct/vectorset"
 	"github.com/hdt3213/godis/interface/database"
 	"github.com/hdt3213/rdb/core"
 	rdb "github.com/hdt3213/rdb/parser"
@@ -48,8 +49,11 @@ func (server *Server) LoadRDB(dec *core.Decoder) error {
 			// Redis STRING：RDB 解码器给出 StringObject.Value（[]byte）
 			// godis 直接把字节串存入 DataEntity.Data（Redis 字符串是二进制安全的）
 			str := o.(*rdb.StringObject)
-			entity = &database.DataEntity{
-				Data: str.Value,
+			if vecSet, ok := vectorset.UnmarshalBinary(str.Value); ok {
+				// 向量集合被 RDB 编码成带 magic 前缀的 string，这里还原成真正的类型
+				entity = &database.DataEntity{Data: vecSet}
+			} else {
+				entity = &database.DataEntity{Data: str.Value}
 			}
 		case rdb.ListType:
 			// Redis LIST：RDB 还原成 [][]byte（按顺序）

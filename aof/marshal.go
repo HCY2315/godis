@@ -34,6 +34,8 @@ func EntityToCmd(key string, entity *database.DataEntity) *protocol.MultiBulkRep
 		cmd = hashToCmd(key, val)
 	case *SortedSet.SortedSet:
 		cmd = zSetToCmd(key, val)
+	case *vectorset.Set:
+		cmd = vectorSetToCmd(key, val)
 	}
 	return cmd
 }
@@ -108,6 +110,32 @@ func zSetToCmd(key string, zset *SortedSet.SortedSet) *protocol.MultiBulkReply {
 		i++
 		return true
 	})
+	return protocol.MakeMultiBulkReply(args)
+}
+
+// vectorSetToCmd —— 把向量集合转成一条 VADDM 批量命令。
+//
+// 为什么是 VADDM 而不是多条 VADD：
+//
+//	EntityToCmd 的契约是「一个 key -> 一条命令」，AOF 重写、集群 DumpKey
+//	都按这个契约工作；如果这里返回多条命令，调用方会丢掉除第一条外的数据。
+var vAddMCmd = []byte("VADDM")
+
+func vectorSetToCmd(key string, set *vectorset.Set) *protocol.MultiBulkReply {
+	entries := set.Entries()
+	args := make([][]byte, 0, 2+len(entries)*3)
+	args = append(args, vAddMCmd, []byte(key), []byte(strconv.Itoa(set.Dim())))
+	for _, e := range entries {
+		meta := e.Meta
+		if meta == nil {
+			meta = []byte{}
+		}
+		args = append(args,
+			[]byte(e.Element),
+			[]byte(vectorset.FormatVector(e.Vector)),
+			meta,
+		)
+	}
 	return protocol.MakeMultiBulkReply(args)
 }
 

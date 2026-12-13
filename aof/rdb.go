@@ -14,6 +14,7 @@ import (
 	List "github.com/hdt3213/godis/datastruct/list"
 	"github.com/hdt3213/godis/datastruct/set"
 	SortedSet "github.com/hdt3213/godis/datastruct/sortedset"
+	"github.com/hdt3213/godis/datastruct/vectorset"
 	"github.com/hdt3213/godis/interface/database"
 	"github.com/hdt3213/godis/lib/logger"
 	rdb "github.com/hdt3213/rdb/encoder"
@@ -180,6 +181,11 @@ func (persister *Persister) generateRDB(ctx *RewriteCtx) error {
 					return true
 				})
 				err = encoder.WriteZSetObject(key, entries, opts...)
+			case *vectorset.Set:
+				// 向量集合没有对应的 RDB 原生类型，编码成带 magic 前缀的 string。
+				// 加载时 database.LoadRDB 会识别 magic 并还原；外部工具看到的是一个
+				// 普通字符串，不会破坏 RDB 结构。
+				err = encoder.WriteStringObject(key, obj.MarshalBinary(), opts...)
 			}
 			if err != nil {
 				err2 = err
