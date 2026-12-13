@@ -21,6 +21,8 @@ import (
 	"errors"
 	"math"
 	"sort"
+	"strconv"
+	"strings"
 	"sync"
 )
 
@@ -259,6 +261,19 @@ func (h *resultHeap) sortDesc() {
 	sort.Slice(*h, func(i, j int) bool {
 		return better((*h)[i], (*h)[j])
 	})
+}
+
+// FormatVector —— 把向量编码成 "0.1,0.2,..." 文本，供 AOF/RDB 重写与调试使用。
+// 用 'g' + 32 位精度，保证 float32 能无损往返。
+func FormatVector(vec []float32) string {
+	var b strings.Builder
+	for i, v := range vec {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(strconv.FormatFloat(float64(v), 'g', -1, 32))
+	}
+	return b.String()
 }
 
 // ---- RDB 序列化 ----

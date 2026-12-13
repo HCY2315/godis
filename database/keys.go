@@ -11,6 +11,7 @@ import (
 	"github.com/hdt3213/godis/datastruct/list"
 	"github.com/hdt3213/godis/datastruct/set"
 	"github.com/hdt3213/godis/datastruct/sortedset"
+	"github.com/hdt3213/godis/datastruct/vectorset"
 	"github.com/hdt3213/godis/interface/redis"
 	"github.com/hdt3213/godis/lib/utils"
 	"github.com/hdt3213/godis/lib/wildcard"
@@ -81,6 +82,8 @@ func getType(db *DB, key string) string {
 		return "set"
 	case *sortedset.SortedSet:
 		return "zset"
+	case *vectorset.Set:
+		return "vectorset"
 	}
 	return ""
 }
