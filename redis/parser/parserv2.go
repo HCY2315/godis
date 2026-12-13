@@ -173,6 +173,8 @@ func ParseCommands(data []byte) ([][][]byte, int, error) {
 		if len(reply.Args) == 0 {
 			continue // 空命令，跳过
 		}
+		// ParseNext 内部用 ReadBytes/io.ReadFull 为每个参数单独分配，返回的切片
+		// 不引用 bufio 缓冲，因此可以直接交给存储引擎，无需再次拷贝。
 		cmds = append(cmds, reply.Args)
 	}
 	return cmds, consumed, nil
