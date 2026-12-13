@@ -728,6 +728,14 @@ func TestClusterClient(t *testing.T) {
 		}
 	}
 
+	// vector set 走 hashtag，确保和普通 key 一样按 slot 路由
+	if err := cli.Do(ctx, "VADD", "{e2e}:vec", "a", "1,0,0").Err(); err != nil {
+		t.Fatalf("cluster vadd: %v", err)
+	}
+	if hits, err := cli.Do(ctx, "VSEARCH", "{e2e}:vec", "1,0,0", "KNN", "1").StringSlice(); err != nil || len(hits) != 1 || hits[0] != "a" {
+		t.Fatalf("cluster vsearch: %v %v", hits, err)
+	}
+
 	// pipeline
 	pipe := cli.Pipeline()
 	for i := 0; i < 300; i++ {
