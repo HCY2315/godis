@@ -82,7 +82,9 @@ VINFO key                                         # dim/count/index/metric
   大量删除时内存不会立即下降；
 - RDB 里向量集合是带 magic 的 string，Redis 原生工具读出来是字符串（非向量）；
 - AOF 重写/RDB 把整个集合编码成一条 `VADDM`/一个 string，超大集合会产生大命令；
-- 构图参数目前是固定常量，尚未按数据规模自适应。
+- 构图参数目前是固定常量，尚未按数据规模自适应；
+- 构图成本摊到每次 `VADD`：768 维单条约 1–3ms（同一 key 串行），
+  批量导入建议按 `{hashtag}` 拆到多个 key/节点并行，或等后续做批量构图。
 
 ### P1：语义缓存（Semantic Cache）
 
