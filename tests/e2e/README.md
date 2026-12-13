@@ -27,8 +27,8 @@ GODIS_BIN=/path/to/godis go test -v -count=1 ./...
 
 | 用例 | 验证点 |
 |---|---|
-| `TestStandaloneClient` | 单机基础命令、pipeline、TTL、hash/list/set/zset |
-| `TestClusterClient` | ClusterClient 路由、MOVED、pipeline、hashtag、CROSSSLOT、`CLUSTER SLOTS`、`CLUSTER KEYSLOT` |
+| `TestStandaloneClient` | 单机基础命令、pipeline、TTL、hash/list/set/zset、Vector Set（VADD/VSEARCH） |
+| `TestClusterClient` | ClusterClient 路由、MOVED、pipeline、hashtag、CROSSSLOT、`CLUSTER SLOTS`、`CLUSTER KEYSLOT`、Vector Set 路由 |
 | `TestClusterHashtagPipeline` | 同 slot 的集群 pipeline 与多键命令 |
 | `TestClusterAskDuringMigration` | 3→4 节点扩容期间持续读写，验证 ASK/ASKING |
 | `TestClusterOps` | `CLUSTER INFO/MIGRATIONS/REBALANCE/DECOMMISSION`，并验证下线后数据完整 |

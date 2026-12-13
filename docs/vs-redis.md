@@ -40,6 +40,7 @@
 | List | quicklist，**pageSize = 1024** | quicklist/listpack，页大小可配（默认 8KB） |
 | SortedSet | 跳表 **maxLevel = 16** + 字典 | 跳表 **maxLevel = 32** + 字典 |
 | Set | 并发字典 | intset / listpack / dict 自适应 |
+| Vector Set | **Flat 余弦检索**（`VADD/VSEARCH`，支持 META + FILTER） | Redis 8 Vector Set（HNSW/量化，语法不同） |
 | Stream | **未实现命令**（仅 RDB 解析库能解析） | 支持 |
 | Bitmap/GEO | 有 | 有 |
 | 内存编码自适应 | 无（RDB 解析层支持 ziplist/listpack，但内存里统一用上述结构） | ziplist/listpack/intset 等按阈值切换 |

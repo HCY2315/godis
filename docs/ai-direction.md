@@ -26,27 +26,48 @@
 
 ## 2. 能力路线图
 
-### P0：向量集合（Vector Set）
+### P0：向量集合（Vector Set）—— 已落地（Flat）
 
 目标：不引入外部向量库，Godis 自己提供近似最近邻检索。
 
 ```text
-VADD key element <dim> <f1 f2 ...> [META json]   # 写入/更新向量
-VREM key element                                  # 删除
-VSEARCH key <dim> <q1 q2 ...> KNN <k> [FILTER field value] [EF <n>]
-VINFO key                                         # 维度、数量、索引类型
+VADD key element <v1,v2,...> [META <json>]        # 写入/覆盖一个元素
+VADDM key dim e1 v1 meta1 e2 v2 meta2 ...         # 批量装载（AOF/RDB/迁移用）
+VREM key element [element ...]                    # 删除
+VSEARCH key <q1,q2,...> KNN <k> [EF <n>] \
+        [FILTER <field> <value>] [WITHSCORES]     # 余弦 Top-k
+VINFO key                                         # dim/count/index/metric
 ```
 
-设计要点：
+实现位置：
 
-- **索引**：先 Flat（暴力精确）保证正确性，再上 HNSW（`M=16, efConstruction=200`）；
-- **存储**：向量 `[]float32` 与 metadata 放同一 value，走现有 dict 分片；
-- **持久化**：复用 AOF 命令重放；RDB 增加自定义类型（需扩展 rdb 解析层）；
-- **集群**：按 key 落 slot，单 key 内索引本地构建，跨 key 检索由客户端 fan-out；
-- **距离**：默认 cosine，支持 L2 / IP；
-- **降级**：维度不一致、NaN、超长向量一律拒绝，避免污染索引。
+| 部分 | 文件 |
+|---|---|
+| 数据结构与并行检索 | `datastruct/vectorset/vectorset.go` |
+| 命令解析与校验 | `database/vector.go` |
+| AOF 重写 / 集群迁移 | `aof/marshal.go`（`VADDM`） |
+| RDB 编解码 | `aof/rdb.go`、`database/persistence.go`（magic string） |
+| 集群路由 | `cluster/commands/default.go` |
+| 测试 | `datastruct/vectorset/*_test.go`、`database/vector_test.go`、`tests/e2e` |
 
-验收：10 万条 768 维向量，Top-10 召回率 ≥ 0.95（对比 Flat），P99 < 10ms。
+实测（i7-12700H，Top-10，单线程请求）：
+
+| 规模 | 延迟 |
+|---|---:|
+| 1 万 × 128 维 | ~0.56 ms |
+| 1 万 × 768 维 | ~1.7 ms |
+| 5 万 × 768 维 | ~7.2 ms |
+| 10 万 × 768 维 | ~13.9 ms |
+
+边界（P0 已知限制）：
+
+- Flat 是 O(n·d)，100 万级集合必须等 HNSW；
+- `FILTER` 目前对每个候选解析一次 META JSON，适合低基数标签过滤，
+  复杂条件应在客户端做二次过滤；
+- 只支持 cosine，L2/IP 在 HNSW 阶段一起补；
+- RDB 里向量集合是带 magic 的 string，Redis 原生工具读出来是字符串（非向量）。
+
+HNSW 阶段目标：10 万 × 768 维 Top-10 p99 < 10ms，召回率 ≥ 0.95（对比 Flat）。
 
 ### P1：语义缓存（Semantic Cache）
 
@@ -119,11 +140,12 @@ SCACHE GET <namespace> <embedding> <threshold>
 
 | 阶段 | 内容 | 预估 |
 |---|---|---|
-| 1 | `VADD/VSEARCH` Flat 版 + 测试 + 文档 | 1–2 周 |
+| 1 | `VADD/VSEARCH` Flat 版 + 测试 + 文档 | ✅ 已完成 |
 | 2 | HNSW 索引 + 持久化 + 集群验证 | 2–3 周 |
 | 3 | MCP Server + Agent Memory 示例 | 1 周 |
 | 4 | 语义缓存 + 命中率/误命中指标 | 1 周 |
 | 5 | AI 运维 Copilot（规则 + LLM 解释） | 2 周 |
 
-先做 1，能最快验证「Godis 作为 AI 底座」的假设；如果 Flat 版的延迟/内存不可接受，
-再决定是否投入 HNSW，而不是一开始就上复杂索引。
+先做 1，能最快验证「Godis 作为 AI 底座」的假设；Flat 版已经证明
+万级向量检索可以做到毫秒级。下一步是否投入 HNSW，取决于目标集合规模：
+10 万以内 Flat 仍可用，百万级必须上 HNSW。

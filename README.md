@@ -16,6 +16,7 @@ middleware using golang.
 Key Features:
 
 - Support string, list, hash, set, sorted set, bitmap
+- Vector Set (`VADD/VSEARCH/VREM/VINFO`) with Flat cosine search, metadata filter and parallel scan
 - Concurrent Core for better performance
 - TTL
 - Publish/Subscribe

@@ -189,6 +189,15 @@ func (s *Set) Search(query []float32, k int, filter func(*Entry) bool) ([]Result
 	}
 	s.mu.RUnlock()
 
+	// 防止客户端传超大 KNN（例如 1e9）导致按 k 预分配内存时 OOM。
+	// 结果数不可能超过元素总数，直接收敛到 n。
+	if k > len(items) {
+		k = len(items)
+	}
+	if k == 0 {
+		return nil, nil
+	}
+
 	// 少于阈值时单线程：分块并发的收益抵不过 goroutine 调度成本。
 	if len(items) < parallelSearchThreshold {
 		h := searchChunk(items, query, queryNorm, k, filter)

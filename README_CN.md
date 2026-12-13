@@ -11,6 +11,7 @@ Godis 是一个用 Go 语言实现的 Redis 服务器。本项目旨在为尝试
 
 关键功能:
 - 支持 string, list, hash, set, sorted set, bitmap 数据结构
+- 支持向量集合（`VADD/VSEARCH/VREM/VINFO`）：Flat 余弦检索、META 过滤、并行扫描
 - 并行内核，提供更优秀的性能
 - 自动过期功能(TTL)
 - 发布订阅
