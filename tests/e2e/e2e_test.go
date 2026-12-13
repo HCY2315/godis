@@ -671,6 +671,22 @@ func TestStandaloneClient(t *testing.T) {
 		t.Fatalf("pipeline: %v", err)
 	}
 
+	// vector set（P0 Flat 检索）
+	if err := cli.Do(ctx, "VADD", "e2e:vec", "a", "1,0,0", "META", `{"tag":"x"}`).Err(); err != nil {
+		t.Fatalf("vadd a: %v", err)
+	}
+	if err := cli.Do(ctx, "VADD", "e2e:vec", "b", "0,1,0", "META", `{"tag":"y"}`).Err(); err != nil {
+		t.Fatalf("vadd b: %v", err)
+	}
+	hits, err := cli.Do(ctx, "VSEARCH", "e2e:vec", "1,0,0", "KNN", "1").StringSlice()
+	if err != nil || len(hits) != 1 || hits[0] != "a" {
+		t.Fatalf("vsearch: %v %v", hits, err)
+	}
+	hits, err = cli.Do(ctx, "VSEARCH", "e2e:vec", "1,0,0", "KNN", "10", "FILTER", "tag", "y").StringSlice()
+	if err != nil || len(hits) != 1 || hits[0] != "b" {
+		t.Fatalf("vsearch filter: %v %v", hits, err)
+	}
+
 	// TTL
 	if err := cli.Set(ctx, "e2e:ttl", "v", 2*time.Second).Err(); err != nil {
 		t.Fatalf("set ttl: %v", err)

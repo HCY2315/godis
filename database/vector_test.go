@@ -1,11 +1,15 @@
 package database
 
 import (
+	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/hdt3213/godis/aof"
+	"github.com/hdt3213/godis/config"
 	"github.com/hdt3213/godis/interface/redis"
 	"github.com/hdt3213/godis/lib/utils"
+	"github.com/hdt3213/godis/redis/connection"
 	"github.com/hdt3213/godis/redis/protocol"
 )
 
@@ -142,5 +146,55 @@ func TestVectorAofReplay(t *testing.T) {
 	args = mustMultiBulk(t, fresh.Exec(nil, utils.ToCmdLine("VSEARCH", key, "1,0,0", "KNN", "10", "FILTER", "tag", "y")))
 	if len(args) != 1 || string(args[0]) != "b" {
 		t.Fatalf("replay lost meta: %q", args)
+	}
+}
+
+// TestVectorRDB 验证向量集合能经过 AOF -> RDB -> 重新加载的完整链路。
+// RDB 里向量集合被编码成带 magic 前缀的 string，加载时必须还原成
+// *vectorset.Set，而不是普通字符串，否则 VSEARCH 会报 WRONGTYPE。
+func TestVectorRDB(t *testing.T) {
+	oldProps := config.Properties
+	defer func() { config.Properties = oldProps }()
+
+	dir := t.TempDir()
+	aofPath := filepath.Join(dir, "appendonly.aof")
+	rdbPath := filepath.Join(dir, "dump.rdb")
+
+	config.Properties = &config.ServerProperties{
+		Databases:      1,
+		AppendOnly:     true,
+		AppendFilename: aofPath,
+		AppendFsync:    "always",
+	}
+	conn := connection.NewFakeConn()
+	writeDB := NewStandaloneServer()
+	writeDB.Exec(conn, utils.ToCmdLine("VADD", "vs:rdb", "a", "1,0,0", "META", `{"tag":"x"}`))
+	writeDB.Exec(conn, utils.ToCmdLine("VADD", "vs:rdb", "b", "0,1,0", "META", `{"tag":"y"}`))
+	time.Sleep(200 * time.Millisecond) // 等 AOF 落盘
+	config.Properties.RDBFilename = rdbPath
+	if reply := writeDB.Exec(conn, utils.ToCmdLine("save")); protocol.IsErrorReply(reply) {
+		t.Fatalf("save rdb failed: %s", reply.ToBytes())
+	}
+	writeDB.Close()
+
+	// 关闭 AOF，只从 RDB 加载
+	config.Properties = &config.ServerProperties{
+		Databases:   1,
+		AppendOnly:  false,
+		RDBFilename: rdbPath,
+	}
+	readDB := NewStandaloneServer()
+	defer readDB.Close()
+
+	if got := string(readDB.Exec(conn, utils.ToCmdLine("TYPE", "vs:rdb")).ToBytes()); got != "+vectorset\r\n" {
+		t.Fatalf("unexpected type after rdb load: %q", got)
+	}
+	args := mustMultiBulk(t, readDB.Exec(conn, utils.ToCmdLine("VSEARCH", "vs:rdb", "1,0,0", "KNN", "10")))
+	if len(args) != 2 {
+		t.Fatalf("rdb lost elements: %q", args)
+	}
+	args = mustMultiBulk(t, readDB.Exec(conn, utils.ToCmdLine("VSEARCH", "vs:rdb", "1,0,0", "KNN", "10", "FILTER", "tag", "y")))
+	if len(args) != 1 || string(args[0]) != "b" {
+		t.Fatalf("rdb lost meta: %q", args)
 	}
 }
