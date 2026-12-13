@@ -1,18 +1,25 @@
 /*
- * 向量集合（Vector Set）：Godis 的 AI 能力底座（P0 阶段，Flat 精确检索）。
+ * 向量集合（Vector Set）：Godis 的 AI 能力底座。
  *
  * 定位：一个 key 对应一个 Set，Set 内保存「元素名 -> 向量 + 元数据」。
- * 为什么先做 Flat：
- *   - 暴力扫描没有索引构建/删除的复杂度，语义最容易验证；
- *   - 作为 HNSW 的对照组（召回率、延迟基线）；
- *   - 数据量不大（万级）时 Flat 的延迟已经可接受。
+ *
+ * 检索分两档：
+ *   - 元素数 < hnswThreshold：Flat 暴力精确检索（小集合延迟低、语义确定）；
+ *   - 元素数 >= hnswThreshold：自动构建 HNSW 近似索引（见 hnsw.go），
+ *     避免 O(n·d) 随集合增长线性变慢。
+ * 两档对外都暴露同一个 Search API，命令层无感知。
+ *
+ * 为什么保留 Flat：
+ *   - 小集合用 HNSW 的构图/跳转开销反而更大；
+ *   - 单元测试需要精确 top-k 作为 HNSW 召回率的对照组；
+ *   - 删除到一定规模后回退 Flat，可以释放图结构内存。
  *
  * 并发：DB 层已经按 key 加了读写锁，这里再加一把 RWMutex 是为了：
  *   - RDB/AOF 重写时可能在没有 key 锁的情况下遍历；
- *   - 防止未来调用方漏加锁导致数据竞争。
+ *   - HNSW 的构图会修改邻居表，必须与并发检索互斥。
  *
  * 相似度：余弦相似度（越大越相似）。Add 时预计算向量模长，查询时只算点积，
- * 避免每次搜索重复开方。
+ * 避免每次搜索重复开方。HNSW 内部用距离 = 1 - cosine（越小越近）。
  */
 package vectorset
 
@@ -32,6 +39,8 @@ const (
 	parallelSearchThreshold = 2000
 	// maxSearchWorkers —— 单次检索的并行度上限，避免高 QPS 下 goroutine 爆炸。
 	maxSearchWorkers = 16
+	// hnswThreshold —— 元素数达到该值后构建 HNSW；低于一半时回退 Flat。
+	hnswThreshold = 2000
 )
 
 // Entry —— 一个向量元素。Vector 与 Meta 在写入时拷贝，调用方可以复用入参。
@@ -55,6 +64,8 @@ type Set struct {
 	mu    sync.RWMutex
 	dim   int
 	items map[string]*Entry
+	// index 为 nil 时走 Flat；元素数达到阈值后构建 HNSW。
+	index *hnsw
 }
 
 // New —— 创建指定维度的向量集合。dim 必须 > 0。
@@ -112,12 +123,32 @@ func (s *Set) Add(element string, vector []float32, meta []byte) (created bool, 
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_, exists := s.items[element]
+	old, exists := s.items[element]
 	s.items[element] = entry
+
+	if s.index != nil {
+		// 覆盖已有元素时，不原地改图（会破坏已有邻居的距离假设），
+		// 而是把旧节点标记删除、再插入新节点。旧向量的节点仍可被遍历，
+		// 但不会出现在结果里。
+		if exists {
+			s.index.tombstone(element)
+			s.index.tombstones++
+		}
+		s.index.insert(entry)
+		if s.index.tombstones > 2*len(s.items)+1024 {
+			s.rebuildIndexLocked()
+		}
+	} else if len(s.items) >= hnswThreshold {
+		// 首次越过阈值：一次性把所有元素建成图，之后增量插入。
+		s.rebuildIndexLocked()
+	}
 	return !exists, nil
 }
 
 // Remove —— 删除一个元素，返回是否真的存在。
+//
+// HNSW 删除采用惰性标记：图结构暂时保留（保证连通性），查询时过滤掉；
+// 当墓碑过多或集合缩小到阈值一半以下时重建/回退 Flat，回收内存。
 func (s *Set) Remove(element string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -125,7 +156,27 @@ func (s *Set) Remove(element string) bool {
 		return false
 	}
 	delete(s.items, element)
+	if s.index != nil {
+		s.index.tombstone(element)
+		s.index.tombstones++
+		if len(s.items) < hnswThreshold/2 {
+			// 回退 Flat：小集合不需要图，顺便释放索引内存。
+			s.index = nil
+		} else if s.index.tombstones > 2*len(s.items)+1024 {
+			s.rebuildIndexLocked()
+		}
+	}
 	return true
+}
+
+// rebuildIndexLocked —— 用当前存活元素重建 HNSW，清空墓碑。
+// 调用方必须持有写锁。
+func (s *Set) rebuildIndexLocked() {
+	idx := newHNSW(s.dim)
+	for _, e := range s.items {
+		idx.insert(e)
+	}
+	s.index = idx
 }
 
 // Get —— 读取单个元素（返回的 Entry 是只读快照，不要修改）。
