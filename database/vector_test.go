@@ -88,6 +88,15 @@ func TestVAddErrors(t *testing.T) {
 	if _, ok := reply.(protocol.ErrorReply); !ok {
 		t.Fatalf("expect KNN required error, got %T", reply)
 	}
+	// VADDM 的元素名为空：必须在写入前拒绝，避免半批数据落库
+	reply = testDB.Exec(nil, utils.ToCmdLine("VADDM", "vs:bulk", "3", "", "1,2,3", ""))
+	if _, ok := reply.(protocol.ErrorReply); !ok {
+		t.Fatalf("expect empty element error, got %T", reply)
+	}
+	if got := string(testDB.Exec(nil, utils.ToCmdLine("EXISTS", "vs:bulk")).ToBytes()); got != ":0\r\n" {
+		t.Fatalf("bulk key should not be created, got %q", got)
+	}
+
 	// 不存在的 key：语法合法时返回空数组，而不是报错
 	args := mustMultiBulk(t, testDB.Exec(nil, utils.ToCmdLine("VSEARCH", "vs:missing", "1,0,0", "KNN", "3")))
 	if len(args) != 0 {

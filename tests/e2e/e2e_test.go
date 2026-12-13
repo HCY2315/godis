@@ -968,6 +968,14 @@ func TestClusterOps(t *testing.T) {
 		}
 	}
 
+	// 向量集合也要能跟着 slot 迁移走（DumpKey -> VADDM -> CopyFrom）
+	if err := cli.Do(ctx, "VADD", "e2e:ops:vec", "a", "1,0,0", "META", `{"tag":"ops"}`).Err(); err != nil {
+		t.Fatalf("vadd before decommission: %v", err)
+	}
+	if err := cli.Do(ctx, "VADD", "e2e:ops:vec", "b", "0,1,0", "META", `{"tag":"ops"}`).Err(); err != nil {
+		t.Fatalf("vadd before decommission: %v", err)
+	}
+
 	victim := nodes[3].addr
 	if err := admin.Do(ctx, "CLUSTER", "DECOMMISSION", victim).Err(); err != nil {
 		t.Fatalf("decommission: %v", err)
@@ -995,6 +1003,10 @@ func TestClusterOps(t *testing.T) {
 		if err != nil || v != strconv.Itoa(i) {
 			t.Fatalf("get %s after decommission: %q %v", key, v, err)
 		}
+	}
+	hits, err := cli.Do(ctx, "VSEARCH", "e2e:ops:vec", "1,0,0", "KNN", "1").StringSlice()
+	if err != nil || len(hits) != 1 || hits[0] != "a" {
+		t.Fatalf("vsearch after decommission: %v %v", hits, err)
 	}
 	if err := admin.Do(ctx, "CLUSTER", "FORGET", "127.0.0.1:1").Err(); err == nil {
 		t.Fatal("forget unknown node should fail")

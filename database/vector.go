@@ -166,6 +166,9 @@ func execVAddM(db *DB, args [][]byte) redis.Reply {
 
 	parsed := make([][]float32, 0, len(rest)/3)
 	for i := 0; i < len(rest); i += 3 {
+		if len(rest[i]) == 0 {
+			return protocol.MakeErrReply("ERR element must not be empty")
+		}
 		vec, err := parseVectorArg(rest[i+1])
 		if err != nil {
 			return protocol.MakeErrReply("ERR invalid vector: " + err.Error())
