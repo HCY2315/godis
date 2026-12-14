@@ -1,0 +1,16 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: godis-config
+  namespace: godis
+data:
+  godis.conf: |
+    bind 0.0.0.0
+    port 6379
+    dir /data
+    appendfilename /data/appendonly.aof
+    dbfilename /data/dump.rdb
+    appendonly yes
+    appendfsync everysec
+    maxclients 10000
+    metrics-address 0.0.0.0:9100

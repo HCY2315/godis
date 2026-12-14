@@ -1,0 +1,57 @@
+groups:
+  - name: godis
+    rules:
+      - alert: GodisDown
+        expr: up{job="godis"} == 0 or absent(up{job="godis"} == 1)
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Godis {{ $labels.instance }} 无法抓取"
+          description: "检查 godis pod 状态、Service 端口和 /metrics 日志。"
+
+      - alert: GodisNoReplicas
+        expr: increase(godis_write_rejected_total{reason="no_replicas"}[5m]) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.instance }} 健康副本不足，写被拒绝"
+          description: "检查副本进程、网络、复制 lag 和 min-replicas-to-write 配置。"
+
+      - alert: GodisHighErrorRate
+        expr: |
+          sum(rate(godis_command_errors_total[5m]))
+            / clamp_min(sum(rate(godis_commands_total[5m])), 1) > 0.01
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Godis 命令错误率 > 1%"
+          description: "检查 godis_command_errors_total 的 cmd 维度与日志。"
+
+      - alert: GodisMemoryHigh
+        expr: godis_maxmemory_bytes > 0 and godis_used_memory_bytes > godis_maxmemory_bytes
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Godis 内存超过 maxmemory"
+          description: "noeviction 下写会被拒绝，检查大 key 和容量。"
+
+      - alert: GodisAofDisabled
+        expr: godis_aof_enabled == 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Godis AOF 未开启"
+          description: "单节点/主节点未开启 AOF，重启或宕机可能丢数据。"
+
+      - alert: GodisTccPending
+        expr: godis_cluster_tcc_pending > 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Godis 有未完成 TCC 决策"
+          description: "检查参与者节点、Raft 状态和 tcc recovery 指标。"

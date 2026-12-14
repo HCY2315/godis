@@ -1,0 +1,62 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: godis
+  namespace: godis
+  labels:
+    app: godis
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: godis
+  template:
+    metadata:
+      labels:
+        app: godis
+    spec:
+      containers:
+        - name: godis
+          image: godis:local
+          imagePullPolicy: Never
+          args: []
+          env:
+            - name: CONFIG
+              value: /etc/godis/godis.conf
+          ports:
+            - name: redis
+              containerPort: 6379
+            - name: metrics
+              containerPort: 9100
+          readinessProbe:
+            tcpSocket:
+              port: redis
+            initialDelaySeconds: 3
+            periodSeconds: 5
+          livenessProbe:
+            tcpSocket:
+              port: redis
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 500m
+              memory: 256Mi
+            limits:
+              cpu: "8"
+              memory: 2Gi
+          volumeMounts:
+            - name: config
+              mountPath: /etc/godis
+              readOnly: true
+            - name: data
+              mountPath: /data
+      volumes:
+        - name: config
+          configMap:
+            name: godis-config
+        - name: data
+          persistentVolumeClaim:
+            claimName: godis-data

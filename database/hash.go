@@ -14,6 +14,18 @@ import (
 	"strings"
 )
 
+func (db *DB) getAsDictBytes(key []byte) (Dict.Dict, protocol.ErrorReply) {
+	entity, exists := db.GetEntityBytes(key)
+	if !exists {
+		return nil, nil
+	}
+	dict, ok := entity.Data.(Dict.Dict)
+	if !ok {
+		return nil, &protocol.WrongTypeErrReply{}
+	}
+	return dict, nil
+}
+
 func (db *DB) getAsDict(key string) (Dict.Dict, protocol.ErrorReply) {
 	entity, exists := db.GetEntity(key)
 	if !exists {

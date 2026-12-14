@@ -96,3 +96,43 @@ func BenchmarkExecSetAOF(b *testing.B) {
 	b.StopTimer()
 	s.Close()
 }
+
+func BenchmarkExecHGet(b *testing.B) {
+	db := benchDB()
+	cmd := utils.ToCmdLine("HGET", "bench:hash", "f")
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		db.Exec(nil, cmd)
+	}
+}
+
+func BenchmarkExecSIsMember(b *testing.B) {
+	db := benchDB()
+	cmd := utils.ToCmdLine("SISMEMBER", "bench:set", "member")
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		db.Exec(nil, cmd)
+	}
+}
+
+func BenchmarkExecZScore(b *testing.B) {
+	db := benchDB()
+	cmd := utils.ToCmdLine("ZSCORE", "bench:zset", "member")
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		db.Exec(nil, cmd)
+	}
+}
+
+func BenchmarkExecLRange(b *testing.B) {
+	db := benchDB()
+	cmd := utils.ToCmdLine("LRANGE", "bench:list", "0", "-1")
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		db.Exec(nil, cmd)
+	}
+}

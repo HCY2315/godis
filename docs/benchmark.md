@@ -355,7 +355,7 @@ HNSW 参数：M=16、Mmax0=32、efConstruction=32、efSearch=96（可通过 `VSE
 | 操作 | Godis P=1 | Redis P=1 | Godis P=32 | Redis P=32 |
 |---|---:|---:|---:|---:|
 | SET | 254,259 | 66,966 | 2,304,464 | 565,361 |
-| GET | 247,563 | 70,036 | 2,781,775 | 669,993 |
+| GET | 333,757 | 70,036 | 3,223,099 | 669,993 |
 | HSET | 249,259 | 97,931 | 2,043,705 | 566,505 |
 | ZADD | 297,083 | 73,024 | 1,928,946 | 651,206 |
 | VSEARCH | 90,475 | n/a | 94,711 | n/a |
@@ -373,12 +373,12 @@ AOF 关闭时跳过命令构造、Persist 快路径、单 key 版本号）。单
 | 命令 | 优化前 | 优化后 | 提升 |
 |---|---:|---:|---:|
 | SET | 1543 ns / 16 allocs | **349 ns / 4 allocs** | 4.4× |
-| GET | 638 ns / 14 allocs | **186 ns / 3 allocs** | 3.4× |
+| GET | 638 ns / 14 allocs | **125.8 ns / 1 alloc** | 5.1× |
 | HSET | 876 ns / 15 allocs | **364 ns / 4 allocs** | 2.4× |
 | ZADD | 1128 ns / 17 allocs | **384 ns / 3 allocs** | 2.9× |
 | LPOP（空 key） | 701 ns / 11 allocs | **253 ns / 2 allocs** | 2.8× |
 
-端到端 P=32：SET 553k → **2.30M**、GET 1.49M → **2.78M**、HSET 1.26M → **2.04M**、
+端到端 P=32：SET 553k → **2.30M**、GET 1.49M → **3.22M**、HSET 1.26M → **2.04M**、
 ZADD 897k → **1.93M**、VSEARCH 62k → **95k**。
 
 ZADD 额外优化：跳表 insert/remove 用栈数组、节点层改 `[]Level` 值切片、
@@ -427,3 +427,153 @@ AOF 开启后，每条写命令除了数据写入，还要构造 AOF 命令、�
 - 命令侧分配已不再是 AOF 的瓶颈；
 - AOF P=32 仍在约 **1.28–1.35M QPS**，瓶颈转为单一写盘协程、编码与 syscall；
 - 下一步若继续提升，需要「命令协程预编码 + 写协程只拼接/写盘」或并行 AOF 分段。
+
+
+### 7.13 读路径 []byte 化
+
+GET/HGET/SISMEMBER/ZSCORE/LRANGE 的 key/field 原来都会做 `string(args[i])`，
+每条读命令多 1–2 次分配。现在改为：
+
+- 读锁直接按 `[]byte` 计算 FNV 分片（`LockKeyBytes`），不再构造 key string；
+- 数据表/过期表新增 `GetWithLockBytes`，`map[string(key)]` 查询由编译器免分配；
+- 各类型提供 `GetBytes/HasBytes`，GET 使用 `GetEntityBytes/isExpiredBytes`；
+- 只有真正过期需要删除时才构造一次 string。
+
+单命令基准：
+
+| 命令 | 优化前 | 优化后 |
+|---|---:|---:|
+| GET | 190.6 ns / 56B / 3 allocs | **125.8 ns / 24B / 1 alloc** |
+| HGET | — | **140.9 ns / 24B / 1 alloc** |
+| SISMEMBER | — | **129.4 ns / 0B / 0 alloc** |
+| ZSCORE | — | **215.1 ns / 32B / 2 allocs** |
+| LRANGE | — | **224.8 ns / 88B / 4 allocs** |
+
+端到端（P=32）：GET 2.78M → **3.22M**、HGET 2.33M → **2.74M**、
+ZSCORE 2.44M → **2.49M**、LRANGE 0.89M → **1.19M**。
+
+
+### 7.14 k3s 单节点（AOF + PVC）
+
+镜像 `godis:local`，Namespace `godis`，AOF everysec，PVC local-path，
+压测客户端在宿主直连 Pod IP。
+
+CPU limit 的影响：
+
+| 配置 | SET P=32 | GET P=32 |
+|---|---:|---:|
+| limit 2 CPU | 377k | 698k |
+| limit 8 CPU | **1.16M** | **2.15M** |
+
+limit=8 时 P=1：SET 293k、GET 251k、HSET 231k、ZADD 277k。
+服务端命令直方图 p99 ≈ 0.38 ms；客户端 p99 的 15–28 ms 主要是 NodePort 与
+pipeline 排队。
+
+部署与监控接入见 `deploy/k3s/README.md`。
+
+
+### 7.15 k3s 单节点第二轮重压测
+
+| 场景 | 结果 |
+|---|---|
+| SET c=200 P=64 | 1.08M QPS |
+| GET c=200 P=64 | 2.18M QPS |
+| 4KB SET / GET | 502k / 434k |
+| 200k key SET / GET | 1.05M / 1.86M |
+| 20k × 128 VSEARCH P=1 | 88k QPS，p50 0.30ms |
+| AOF rewrite | 644MB → 32MB |
+| 重启恢复 | 285,002 → 285,002 keys |
+| 服务端 p99 | ≈0.5ms |
+
+补充结论：
+
+- `c=400, P=64` 时客户端/宿主调度成为瓶颈，QPS 反而低于 200 连接；
+- 容器 CPU limit 从 2 提到 8 是吞吐提升的主要原因；
+- AOF/PVC 路径必须显式配置，否则 scratch 镜像会把 AOF 写到容器层。
+
+
+### 7.16 本地单节点（非 k8s，AOF everysec）
+
+宿主机直接运行，AOF 写本地盘，无容器 CPU limit：
+
+| 操作 | P=1 c=50 | P=32 c=100 | P=64 c=200 |
+|---|---:|---:|---:|
+| SET | 217,774 | 836,774 | **1,003,287** |
+| GET | 245,421 | 1,631,981 | **2,123,700** |
+| HSET | 174,599 | 790,926 | — |
+| HGET | 217,185 | 1,726,244 | — |
+| SADD | 181,545 | 911,010 | — |
+| SISMEMBER | 176,083 | 1,547,888 | — |
+| ZADD | 154,279 | 751,075 | — |
+| ZSCORE | 165,309 | 1,900,983 | — |
+| LRANGE | 186,182 | 903,883 | — |
+
+补充：
+
+- 4KB value：SET 502k / GET 418k；
+- 200k key 空间：SET 749k / GET 1.69M；
+- 20k × 128 向量：P=1 91.6k、P=32 181.4k QPS；
+- `kill -9` 后重启：320,001 keys → **320,001 keys**，抽样 key 完整；
+- 700MB AOF 启动恢复约 **8 秒**；
+- `BGREWRITEAOF`：726MB → **98MB**。
+
+与 k3s（limit=8）相比，本地 P32 SET/GET 在 c=100/P=32 时略低、在
+c=200/P=64 时接近；差异主要来自长时压测的热降频、宿主其它负载和 AOF 大小。
+两者都验证了 AOF 路径与重启恢复。
+
+
+### 7.17 本地单节点 Godis vs Redis 7.4.12（AOF everysec）
+
+同机、AOF everysec、value 100B；Godis 与 Redis 的 AOF 都放在 tmpfs，
+Redis 使用官方 `redis:7-alpine`、host 网络、单 IO 线程。
+
+P=1，c=50：
+
+| 操作 | Godis | Redis | Godis / Redis |
+|---|---:|---:|---:|
+| SET | 217,774 | 89,717 | 2.43× |
+| GET | 245,421 | 96,950 | 2.53× |
+| HSET | 174,599 | 81,946 | 2.13× |
+| HGET | 217,185 | 86,590 | 2.51× |
+| SADD | 181,545 | 68,642 | 2.65× |
+| SISMEMBER | 176,083 | 86,206 | 2.04× |
+| ZADD | 154,279 | 105,331 | 1.46× |
+| ZSCORE | 165,309 | 77,403 | 2.14× |
+| LRANGE | 186,182 | 79,476 | 2.34× |
+
+P=32，c=100：
+
+| 操作 | Godis | Redis | Godis / Redis |
+|---|---:|---:|---:|
+| SET | 836,774 | 427,843 | 1.96× |
+| GET | 1,631,981 | 786,739 | 2.07× |
+| HSET | 790,926 | 401,915 | 1.97× |
+| HGET | 1,726,244 | 684,451 | 2.52× |
+| SADD | 911,010 | 599,743 | 1.52× |
+| SISMEMBER | 1,547,888 | 768,590 | 2.01× |
+| ZADD | 751,075 | 579,297 | 1.30× |
+| ZSCORE | 1,900,983 | 808,132 | 2.35× |
+| LRANGE | 903,883 | 352,187 | 2.57× |
+
+P=64，c=200：
+
+| 操作 | Godis | Redis | 倍数 |
+|---|---:|---:|---:|
+| SET | 1,003,287 | 450,886 | 2.22× |
+| GET | 2,123,700 | 959,664 | 2.21× |
+
+大 value / 大 key：
+
+| 场景 | Godis | Redis | 倍数 |
+|---|---:|---:|---:|
+| 4KB SET | 501,539 | 98,875 | 5.07× |
+| 4KB GET | 417,954 | 267,603 | 1.56× |
+| 200k key SET | 749,292 | 392,573 | 1.91× |
+| 200k key GET | 1,689,337 | 824,461 | 2.05× |
+
+说明：
+
+- 核心差异是 **Godis 多核 vs Redis 单线程执行**；Redis 未开启 io-threads；
+- 两者都开 AOF everysec，Redis 也已切到 tmpfs，避免磁盘差异；
+- Godis 数据来自长时间连续压测后，Redis 是新一轮进程，有热降频/噪声影响；
+- Redis 7 没有向量集合，向量项无法同条件对比。

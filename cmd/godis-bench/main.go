@@ -390,29 +390,47 @@ type pendingCmd struct {
 
 // preload 为读命令准备数据，避免压测“查不存在的 key”得到虚高 QPS。
 // 只用于单机/代理模式；集群直连模式应让客户端按 slot 自行铺数据。
-func preload(seed, opName, value string, keys []string, vdim, vcount int) error {
+func preload(seed, opName, value string, keys []string, vdim, vcount int, mode string, rt *router) error {
 	cs := newConnSet()
 	defer cs.close()
-	pc, err := cs.get(seed)
+	_, err := cs.get(seed)
 	if err != nil {
 		return err
 	}
 	writeBatch := func(cmds [][]string) error {
+		// 直连模式必须按 slot 路由；否则 seed 会返回 MOVED。
+		groups := map[string][][]string{seed: nil}
+		if mode == "cluster" {
+			groups = make(map[string][][]string, 4)
+		}
 		for _, args := range cmds {
-			if _, err := pc.bw.Write(encodeCmd(args...)); err != nil {
-				return err
+			addr := seed
+			if mode == "cluster" && len(args) > 1 {
+				addr = rt.pick(args[1])
 			}
+			groups[addr] = append(groups[addr], args)
 		}
-		if err := pc.bw.Flush(); err != nil {
-			return err
-		}
-		for range cmds {
-			errText, err := readReply(pc.br)
+		for addr, group := range groups {
+			gpc, err := cs.get(addr)
 			if err != nil {
 				return err
 			}
-			if errText != "" {
-				return fmt.Errorf("preload error: %s", errText)
+			for _, args := range group {
+				if _, err := gpc.bw.Write(encodeCmd(args...)); err != nil {
+					return err
+				}
+			}
+			if err := gpc.bw.Flush(); err != nil {
+				return err
+			}
+			for range group {
+				errText, err := readReply(gpc.br)
+				if err != nil {
+					return err
+				}
+				if errText != "" {
+					return fmt.Errorf("preload error: %s", errText)
+				}
 			}
 		}
 		return nil
@@ -521,7 +539,7 @@ func main() {
 
 	benchVDim = *vecDim
 	benchVec = buildVector(*vecDim, 7)
-	if err := preload(seed, *op, value, keys, *vecDim, *vecCount); err != nil {
+	if err := preload(seed, *op, value, keys, *vecDim, *vecCount, *mode, rt); err != nil {
 		fmt.Fprintf(os.Stderr, "preload failed: %v\n", err)
 		os.Exit(1)
 	}
