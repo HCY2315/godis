@@ -49,6 +49,7 @@
 | `ZREM`/`ZREMRANGEBYRANK`/`ZREMRANGEBYSCORE`/`ZREMRANGEBYLEX`/`ZPOPMIN` 删空后不删除 key | 空 zset 泄漏、TTL 残留 | 各命令在 `Len()==0` 时删除 key |
 | `ZREMRANGEBYSCORE` 对不存在的 key 返回空数组 | 返回类型与 Redis（整数 0）不一致 | 改为 `IntReply(0)` |
 | `ZREMRANGEBYLEX` 不写 AOF | **持久化/主从丢命令**，重启后数据复活 | 补 `db.addAof(...)` |
+| `ZRANGEBYLEX`/`ZREVRANGEBYLEX` 对不存在的 key 返回整数 0 | 客户端按数组解析会报错 | 改为空数组 |
 
 回归用例：`TestStressCollectionDeletion` 覆盖了上述所有“删最后一个元素”的路径。
 

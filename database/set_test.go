@@ -75,7 +75,9 @@ func TestSPop(t *testing.T) {
 	}
 
 	result := testDB.Exec(nil, utils.ToCmdLine("spop", key))
-	asserts.AssertBulkReply(t, result, "") // 只验证类型，不关心随机成员
+	if _, ok := result.(*protocol.BulkReply); !ok {
+		t.Fatalf("SPOP without count should return bulk, got %s", result.ToBytes())
+	}
 
 	currentSize := size - 1
 	for currentSize > 0 {

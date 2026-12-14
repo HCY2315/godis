@@ -671,6 +671,17 @@ func TestStandaloneClient(t *testing.T) {
 		t.Fatalf("pipeline: %v", err)
 	}
 
+	// 回复类型兼容性：HINCRBY 必须是整数、SPOP 无 count 必须是 bulk
+	if v, err := cli.HIncrBy(ctx, "e2e:h", "n", 3).Result(); err != nil || v != 3 {
+		t.Fatalf("hincrby: %v %v", v, err)
+	}
+	if err := cli.SAdd(ctx, "e2e:spop", "a", "b").Err(); err != nil {
+		t.Fatalf("sadd spop: %v", err)
+	}
+	if member, err := cli.SPop(ctx, "e2e:spop").Result(); err != nil || (member != "a" && member != "b") {
+		t.Fatalf("spop: %q %v", member, err)
+	}
+
 	// vector set（P0 Flat 检索）
 	if err := cli.Do(ctx, "VADD", "e2e:vec", "a", "1,0,0", "META", `{"tag":"x"}`).Err(); err != nil {
 		t.Fatalf("vadd a: %v", err)

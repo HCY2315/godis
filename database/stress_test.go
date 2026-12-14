@@ -953,4 +953,11 @@ func TestStressCollectionDeletion(t *testing.T) {
 	if n := stressInt(t, stressExec(t, db, "ZREMRANGEBYSCORE", "d:missing", "-inf", "+inf"), "ZREMRANGEBYSCORE"); n != 0 {
 		t.Fatalf("ZREMRANGEBYSCORE missing: got %d", n)
 	}
+	// 不存在的 zset：两个 lex 范围查询都应返回空数组
+	if got := stressMulti(t, stressExec(t, db, "ZRANGEBYLEX", "d:missing", "-", "+"), "ZRANGEBYLEX"); len(got) != 0 {
+		t.Fatalf("ZRANGEBYLEX missing: %v", got)
+	}
+	if got := stressMulti(t, stressExec(t, db, "ZREVRANGEBYLEX", "d:missing", "+", "-"), "ZREVRANGEBYLEX"); len(got) != 0 {
+		t.Fatalf("ZREVRANGEBYLEX missing: %v", got)
+	}
 }

@@ -646,7 +646,7 @@ func execZLexCount(db *DB, args [][]byte) redis.Reply {
 		return errReply
 	}
 	if sortedSet == nil {
-		return protocol.MakeIntReply(0)
+		return protocol.MakeEmptyMultiBulkReply()
 	}
 
 	minEle, maxEle := string(args[1]), string(args[2])
@@ -679,7 +679,7 @@ func execZRangeByLex(db *DB, args [][]byte) redis.Reply {
 		return errReply
 	}
 	if sortedSet == nil {
-		return protocol.MakeIntReply(0)
+		return protocol.MakeEmptyMultiBulkReply()
 	}
 
 	minEle, maxEle := string(args[1]), string(args[2])
@@ -735,7 +735,7 @@ func execZRemRangeByLex(db *DB, args [][]byte) redis.Reply {
 		return errReply
 	}
 	if sortedSet == nil {
-		return protocol.MakeIntReply(0)
+		return protocol.MakeEmptyMultiBulkReply()
 	}
 
 	minEle, maxEle := string(args[1]), string(args[2])
@@ -773,7 +773,7 @@ func execZRevRangeByLex(db *DB, args [][]byte) redis.Reply {
 		return errReply
 	}
 	if sortedSet == nil {
-		return protocol.MakeIntReply(0)
+		return protocol.MakeEmptyMultiBulkReply()
 	}
 
 	minEle, maxEle := string(args[2]), string(args[1])
