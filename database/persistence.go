@@ -136,11 +136,11 @@ func (server *Server) bindPersister(persister *aof.Persister) {
 	for _, db := range server.dbSet {
 		singleDB := db.Load().(*DB)
 		singleDB.aofEnabled = true
-		singleDB.addAofOwned = func(line CmdLine, release func()) {
+		singleDB.addAofOwned = func(line CmdLine, lineBuf *[][]byte) {
 			if server.persister != nil {
-				server.persister.SaveCmdLineWithRelease(singleDB.index, line, release)
-			} else if release != nil {
-				release()
+				server.persister.SaveCmdLineOwned(singleDB.index, line, lineBuf)
+			} else if lineBuf != nil {
+				aof.ReleaseLineBuf(lineBuf)
 			}
 		}
 		singleDB.addAof = func(line CmdLine) {

@@ -11,24 +11,9 @@ package database
 
 import (
 	"sync"
+
+	"github.com/hdt3213/godis/aof"
 )
-
-// aofLinePool 复用 CmdLine 切片（[][]byte 头部数组）。
-// 注意：切片里的 args 仍引用请求缓冲，release 时要清空，避免延长大对象生命周期。
-var aofLinePool = sync.Pool{
-	New: func() interface{} {
-		b := make([][]byte, 0, 8)
-		return &b
-	},
-}
-
-func releaseAofLine(buf *[][]byte) {
-	for i := range *buf {
-		(*buf)[i] = nil
-	}
-	*buf = (*buf)[:0]
-	aofLinePool.Put(buf)
-}
 
 // aofNames —— 命令名 -> 只读 []byte 缓存。
 // 命令名是固定的几十个小写标识符；缓存后每条写命令不再分配一份 []byte(name)。
@@ -47,7 +32,6 @@ func aofNameBytes(name string) []byte {
 	if b, ok := aofNames[name]; ok {
 		return b
 	}
-	// 理论上所有 addAofCmd 的名字都已注册；保留兜底，避免空名。
 	b := []byte(name)
 	aofNames[name] = b
 	return b
@@ -60,20 +44,16 @@ func (db *DB) addAofCmd(name string, args ...[]byte) {
 	}
 	size := len(args) + 1
 	if db.addAofOwned == nil {
-		// 没有 release 通道时不能池化，按普通路径构造。
+		// 没有归还通道时不能池化，按普通路径构造。
 		line := make([][]byte, size)
 		line[0] = aofNameBytes(name)
 		copy(line[1:], args)
 		db.addAof(line)
 		return
 	}
-	buf := aofLinePool.Get().(*[][]byte)
-	if cap(*buf) < size {
-		*buf = make([][]byte, 0, size+4)
-	}
-	line := (*buf)[:size]
+	buf := aof.AcquireLineBuf(size)
+	line := *buf
 	line[0] = aofNameBytes(name)
 	copy(line[1:], args)
-	*buf = line
-	db.addAofOwned(line, func() { releaseAofLine(buf) })
+	db.addAofOwned(line, buf)
 }
