@@ -301,15 +301,15 @@ P=1：set 197,242、get 279,551（p50 <1ms，p99 ~3~4ms）。
 
 ### 7.8 向量检索（Flat + HNSW）
 
-`datastruct/vectorset` 的策略：元素数 < 2 万用 Flat（并行精确），≥ 2 万用 HNSW。
+`datastruct/vectorset` 的策略：元素数 < 2000 用 Flat（并行精确），≥ 2000 用 HNSW。
 HNSW 参数：M=16、Mmax0=32、efConstruction=32、efSearch=96（可通过 `VSEARCH ... EF n` 覆盖）。
 
 纯检索微基准（Top-10，i7-12700H，单机，点积 4 路展开）：
 
 | 规模 | Flat | HNSW（ef=96） | 生产路径 |
 |---|---:|---:|---|
-| 1 万 × 128 维 | ~0.40 ms | ~0.80 ms | Flat |
-| 1 万 × 768 维 | ~1.5 ms | ~2.6 ms | Flat |
+| 1 万 × 128 维 | ~0.40 ms | ~0.80 ms | HNSW |
+| 1 万 × 768 维 | ~1.5 ms | ~2.6 ms | HNSW |
 | 5 万 × 128 维 | ~1.5 ms | ~0.83 ms | HNSW |
 | 5 万 × 768 维 | ~8.8–10.2 ms | ~3.4–4.1 ms | HNSW |
 | 10 万 × 128 维 | ~4.8 ms | ~1.5 ms | HNSW |
@@ -317,8 +317,10 @@ HNSW 参数：M=16、Mmax0=32、efConstruction=32、efSearch=96（可通过 `VSE
 
 说明：
 
-- Flat 用最多 16 个 worker 并行；HNSW 单次查询是单线程的，因此小规模下
-  两者接近，规模越大 HNSW 优势越明显；
+- Flat 用最多 16 个 worker 并行；HNSW 单次查询是单线程的，因此**单条查询**
+  在 1 万以内 Flat 略快；
+- 但 Flat 的高并发会超卖 CPU：实测 5000 × 128 维、50 并发，Flat ≈8k QPS，
+  HNSW ≈75k QPS，所以生产阈值取 2000；
 - 随机数据 `recall@10 = 0.996`（3000 × 48 维）、`0.980`（2500 × 128 维）；
 - 10 万 × 768 维 Top-10 单次查询约 2–4 ms，满足 P1 目标（<10 ms）；
 - 笔记本长时间压测会降频，5 万/10 万的绝对值有 ±30% 波动，趋势与量级稳定；
@@ -330,8 +332,8 @@ HNSW 参数：M=16、Mmax0=32、efConstruction=32、efSearch=96（可通过 `VSE
 
 | 规模 | p50 | p99 | 导入耗时 | 生产路径 |
 |---|---:|---:|---:|---|
-| 1 万 × 128 维 | 0.80 ms | 1.30 ms | 3.40 s | Flat |
-| 1 万 × 768 维 | 2.16 ms | 3.20 ms | 12.94 s | Flat |
+| 1 万 × 128 维 | 0.76 ms | 1.38 ms | 3.58 s | HNSW |
+| 1 万 × 768 维 | 2.23 ms | 4.40 ms | 16.18 s | HNSW |
 | 5 万 × 128 维 | 1.64 ms | 3.34 ms | 28.29 s | HNSW |
 
 说明：
@@ -340,4 +342,21 @@ HNSW 参数：M=16、Mmax0=32、efConstruction=32、efSearch=96（可通过 `VSE
   因此比纯检索微基准高（服务端内部延迟以第 7.8 节上半部分为准）；
 - 导入使用 `VADDM` 批量写（每批 100 条），HNSW 构图会随元素增加而变慢，
   768 维 1 万条约 13 秒，符合「单条约 1–3ms」的预期；
-- 1 万条仍在 Flat 阈值内，5 万条走 HNSW，端到端 p99 仍只有 3.3 ms。
+- 1 万条已超过 2000 阈值，端到端走 HNSW；5 万条端到端 p99 仍只有 3.3 ms。
+
+### 7.9 各数据类型 QPS 与 Redis 对比
+
+完整的方法、Bug 清单与 Godis vs Redis 7.4.12 的同机 QPS 见
+[`docs/datatype-stress.md`](./datatype-stress.md)。摘要：
+
+| 操作 | Godis P=1 | Redis P=1 | Godis P=32 | Redis P=32 |
+|---|---:|---:|---:|---:|
+| SET | 187,583 | 66,966 | 553,142 | 565,361 |
+| GET | 249,774 | 70,036 | 1,490,751 | 669,993 |
+| HSET | 235,111 | 97,931 | 1,259,429 | 566,505 |
+| ZADD | 213,632 | 73,024 | 897,188 | 651,206 |
+| VSEARCH | 54,767 | n/a | 61,650 | n/a |
+
+压力测试还发现并修复了 7 个类型边界 bug（LTRIM/SPOP/ZREM 等空 key 泄漏、
+HINCRBY 返回类型、SPOP 无 count 返回类型、ZREMRANGEBYLEX 不写 AOF），
+详见该文档。
