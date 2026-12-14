@@ -39,15 +39,14 @@ func (c *FakeConn) Write(b []byte) (int, error) {
 }
 
 func (c *FakeConn) notify() {
+	// waitOn 的读写都必须在锁内：wait() 会在另一个 goroutine 创建它。
+	c.mu.Lock()
 	if c.waitOn != nil {
-		c.mu.Lock()
-		if c.waitOn != nil {
-			logger.Debug(fmt.Sprintf("notify %p", c.waitOn))
-			close(c.waitOn)
-			c.waitOn = nil
-		}
-		c.mu.Unlock()
+		logger.Debug(fmt.Sprintf("notify %p", c.waitOn))
+		close(c.waitOn)
+		c.waitOn = nil
 	}
+	c.mu.Unlock()
 }
 
 func (c *FakeConn) wait(offset int) {
@@ -91,9 +90,11 @@ func (c *FakeConn) Read(p []byte) (int, error) {
 
 // Clean resets the buffer
 func (c *FakeConn) Clean() {
+	c.mu.Lock()
 	c.waitOn = make(chan struct{})
 	c.buf = nil
 	c.offset = 0
+	c.mu.Unlock()
 }
 
 // Bytes returns written data
