@@ -54,6 +54,14 @@ func (set *Set) Has(val string) bool {
 	return exists
 }
 
+func (set *Set) HasBytes(val []byte) bool {
+	if set == nil || set.dict == nil {
+		return false
+	}
+	_, exists := set.dict.GetBytes(val)
+	return exists
+}
+
 // Len returns number of members in the set
 func (set *Set) Len() int {
 	if set == nil || set.dict == nil {

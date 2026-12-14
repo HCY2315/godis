@@ -238,6 +238,39 @@ func (db *DB) GetEntity(key string) (*database.DataEntity, bool) {
 	return entity, true
 }
 
+// GetEntityBytes —— GetEntity 的 []byte key 版本，避免读路径构造 key string。
+func (db *DB) GetEntityBytes(key []byte) (*database.DataEntity, bool) {
+	raw, ok := db.data.GetWithLockBytes(key)
+	if !ok {
+		return nil, false
+	}
+	if db.isExpiredBytes(key) {
+		return nil, false
+	}
+	entity, _ := raw.(*database.DataEntity)
+	now := atomic.LoadInt64(&coarseNowUnix)
+	if now > atomic.LoadInt64(&entity.LastAccess) {
+		atomic.StoreInt64(&entity.LastAccess, now)
+	}
+	return entity, true
+}
+
+// isExpiredBytes —— IsExpired 的 []byte 版本；只有真正过期时才构造 key string 删除。
+func (db *DB) isExpiredBytes(key []byte) bool {
+	rawExpireTime, ok := db.ttlMap.GetWithLockBytes(key)
+	if !ok {
+		return false
+	}
+	expireTime, _ := rawExpireTime.(time.Time)
+	if time.Now().After(expireTime) {
+		db.Remove(string(key))
+		return true
+	}
+	return false
+}
+
+// getAsXBytes helpers 放在各自类型文件里；这里提供通用 entity 读取。
+
 // GetRawEntity 与 GetEntity 相同，但不会刷新 LastAccess。
 // 供内存淘汰采样使用：采样本身不应把 key 变“新”，否则 LRU 会失真。
 func (db *DB) GetRawEntity(key string) (*database.DataEntity, bool) {

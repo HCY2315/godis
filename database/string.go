@@ -36,10 +36,22 @@ func (db *DB) getAsString(key string) ([]byte, protocol.ErrorReply) {
 	return bytes, nil
 }
 
+// getAsStringBytes —— GET 热路径：不构造 key string。
+func (db *DB) getAsStringBytes(key []byte) ([]byte, protocol.ErrorReply) {
+	entity, ok := db.GetEntityBytes(key)
+	if !ok {
+		return nil, nil
+	}
+	bytes, ok := entity.Data.([]byte)
+	if !ok {
+		return nil, &protocol.WrongTypeErrReply{}
+	}
+	return bytes, nil
+}
+
 // execGet returns string value bound to the given key
 func execGet(db *DB, args [][]byte) redis.Reply {
-	key := string(args[0])
-	bytes, err := db.getAsString(key)
+	bytes, err := db.getAsStringBytes(args[0])
 	if err != nil {
 		return err
 	}

@@ -23,6 +23,11 @@ func (dict *SimpleDict) Get(key string) (val interface{}, exists bool) {
 	return val, ok
 }
 
+func (dict *SimpleDict) GetBytes(key []byte) (val interface{}, exists bool) {
+	val, ok := dict.m[string(key)]
+	return val, ok
+}
+
 // Len returns the number of dict
 func (dict *SimpleDict) Len() int {
 	if dict.m == nil {

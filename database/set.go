@@ -14,6 +14,18 @@ import (
 	"strings"
 )
 
+func (db *DB) getAsSetBytes(key []byte) (*HashSet.Set, protocol.ErrorReply) {
+	entity, ok := db.GetEntityBytes(key)
+	if !ok {
+		return nil, nil
+	}
+	set, ok := entity.Data.(*HashSet.Set)
+	if !ok {
+		return nil, &protocol.WrongTypeErrReply{}
+	}
+	return set, nil
+}
+
 func (db *DB) getAsSet(key string) (*HashSet.Set, protocol.ErrorReply) {
 	entity, exists := db.GetEntity(key)
 	if !exists {
@@ -62,11 +74,8 @@ func execSAdd(db *DB, args [][]byte) redis.Reply {
 
 // execSIsMember checks if the given value is member of set
 func execSIsMember(db *DB, args [][]byte) redis.Reply {
-	key := string(args[0])
-	member := string(args[1])
-
 	// get set
-	set, errReply := db.getAsSet(key)
+	set, errReply := db.getAsSetBytes(args[0])
 	if errReply != nil {
 		return errReply
 	}
@@ -74,7 +83,7 @@ func execSIsMember(db *DB, args [][]byte) redis.Reply {
 		return protocol.MakeIntReply(0)
 	}
 
-	has := set.Has(member)
+	has := set.HasBytes(args[1])
 	if has {
 		return protocol.MakeIntReply(1)
 	}

@@ -63,6 +63,14 @@ func (sortedSet *SortedSet) Get(member string) (element *Element, ok bool) {
 	return element, true
 }
 
+func (sortedSet *SortedSet) GetBytes(member []byte) (element *Element, ok bool) {
+	element, ok = sortedSet.dict[string(member)]
+	if !ok {
+		return nil, false
+	}
+	return element, true
+}
+
 // Remove 删除指定成员，返回是否存在（存在才删，两结构同步删）。
 func (sortedSet *SortedSet) Remove(member string) bool {
 	v, ok := sortedSet.dict[member]

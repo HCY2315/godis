@@ -88,12 +88,8 @@ func execHSetNX(db *DB, args [][]byte) redis.Reply {
 
 // execHGet gets field value of hash table
 func execHGet(db *DB, args [][]byte) redis.Reply {
-	// parse args
-	key := string(args[0])
-	field := string(args[1])
-
 	// get entity
-	dict, errReply := db.getAsDict(key)
+	dict, errReply := db.getAsDictBytes(args[0])
 	if errReply != nil {
 		return errReply
 	}
@@ -101,7 +97,7 @@ func execHGet(db *DB, args [][]byte) redis.Reply {
 		return &protocol.NullBulkReply{}
 	}
 
-	raw, exists := dict.Get(field)
+	raw, exists := dict.GetBytes(args[1])
 	if !exists {
 		return &protocol.NullBulkReply{}
 	}

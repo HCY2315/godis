@@ -9,6 +9,7 @@ type Consumer func(key string, val interface{}) bool
 // 用途：统一 Get/Put/Remove/遍历/随机取键/Scan 等操作，屏蔽底层是并发还是简单实现。
 type Dict interface {
 	Get(key string) (val interface{}, exists bool)
+	GetBytes(key []byte) (val interface{}, exists bool)
 	Len() int
 	Put(key string, val interface{}) (result int)
 	PutIfAbsent(key string, val interface{}) (result int)

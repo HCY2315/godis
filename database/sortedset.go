@@ -15,6 +15,18 @@ import (
 	"strings"
 )
 
+func (db *DB) getAsSortedSetBytes(key []byte) (*SortedSet.SortedSet, protocol.ErrorReply) {
+	entity, ok := db.GetEntityBytes(key)
+	if !ok {
+		return nil, nil
+	}
+	sortedSet, ok := entity.Data.(*SortedSet.SortedSet)
+	if !ok {
+		return nil, &protocol.WrongTypeErrReply{}
+	}
+	return sortedSet, nil
+}
+
 func (db *DB) getAsSortedSet(key string) (*SortedSet.SortedSet, protocol.ErrorReply) {
 	entity, exists := db.GetEntity(key)
 	if !exists {
@@ -95,11 +107,7 @@ func undoZAdd(db *DB, args [][]byte) []CmdLine {
 
 // execZScore gets score of a member in sortedset
 func execZScore(db *DB, args [][]byte) redis.Reply {
-	// parse args
-	key := string(args[0])
-	member := string(args[1])
-
-	sortedSet, errReply := db.getAsSortedSet(key)
+	sortedSet, errReply := db.getAsSortedSetBytes(args[0])
 	if errReply != nil {
 		return errReply
 	}
@@ -107,7 +115,7 @@ func execZScore(db *DB, args [][]byte) redis.Reply {
 		return &protocol.NullBulkReply{}
 	}
 
-	element, exists := sortedSet.Get(member)
+	element, exists := sortedSet.GetBytes(args[1])
 	if !exists {
 		return &protocol.NullBulkReply{}
 	}

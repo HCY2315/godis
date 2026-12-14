@@ -17,6 +17,18 @@ import (
 	"github.com/hdt3213/godis/redis/protocol"
 )
 
+func (db *DB) getAsListBytes(key []byte) (List.List, protocol.ErrorReply) {
+	entity, ok := db.GetEntityBytes(key)
+	if !ok {
+		return nil, nil
+	}
+	list, ok := entity.Data.(List.List)
+	if !ok {
+		return nil, &protocol.WrongTypeErrReply{}
+	}
+	return list, nil
+}
+
 func (db *DB) getAsList(key string) (List.List, protocol.ErrorReply) {
 	entity, ok := db.GetEntity(key)
 	if !ok {
@@ -231,7 +243,6 @@ func execLPushX(db *DB, args [][]byte) redis.Reply {
 // execLRange gets elements of list in given range
 func execLRange(db *DB, args [][]byte) redis.Reply {
 	// parse args
-	key := string(args[0])
 	start64, err := strconv.ParseInt(string(args[1]), 10, 64)
 	if err != nil {
 		return protocol.MakeErrReply("ERR value is not an integer or out of range")
@@ -244,7 +255,7 @@ func execLRange(db *DB, args [][]byte) redis.Reply {
 	stop := int(stop64)
 
 	// get data
-	list, errReply := db.getAsList(key)
+	list, errReply := db.getAsListBytes(args[0])
 	if errReply != nil {
 		return errReply
 	}

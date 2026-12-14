@@ -128,6 +128,19 @@ func (dict *ConcurrentDict) Get(key string) (val interface{}, exists bool) {
 	return
 }
 
+// GetBytes —— 与 Get 相同，但 key 用 []byte 传入，避免读路径构造 string。
+func (dict *ConcurrentDict) GetBytes(key []byte) (val interface{}, exists bool) {
+	if dict == nil {
+		panic("dict is nil")
+	}
+	index := dict.spreadBytes(key)
+	s := dict.getShard(index)
+	s.mutex.Lock()
+	defer s.mutex.Unlock()
+	val, exists = s.m[string(key)]
+	return
+}
+
 func (dict *ConcurrentDict) GetWithLock(key string) (val interface{}, exists bool) {
 	if dict == nil {
 		panic("dict is nil")
@@ -135,6 +148,18 @@ func (dict *ConcurrentDict) GetWithLock(key string) (val interface{}, exists boo
 	index := dict.spread(key)
 	s := dict.getShard(index)
 	val, exists = s.m[key]
+	return
+}
+
+// GetWithLockBytes —— 调用方已持有 key 锁时按 []byte 查找。
+// map 索引使用 s.m[string(key)]，编译器对 map lookup 的字符串转换是免分配的。
+func (dict *ConcurrentDict) GetWithLockBytes(key []byte) (val interface{}, exists bool) {
+	if dict == nil {
+		panic("dict is nil")
+	}
+	index := dict.spreadBytes(key)
+	s := dict.getShard(index)
+	val, exists = s.m[string(key)]
 	return
 }
 
