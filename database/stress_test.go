@@ -902,3 +902,55 @@ func TestStressConcurrentMixedTypes(t *testing.T) {
 		t.Fatalf("shared list: got %d want %d", got, workers*rounds)
 	}
 }
+
+// TestStressCollectionDeletion 验证所有“删除最后一个元素”的命令都会删除 key。
+// 这是 Redis 的语义，也是空 key 泄漏/TTL 残留的常见来源。
+func TestStressCollectionDeletion(t *testing.T) {
+	db := makeTestDB()
+
+	// list: LTRIM 清空
+	stressExec(t, db, "RPUSH", "d:l", "a")
+	stressOK(t, stressExec(t, db, "LTRIM", "d:l", "1", "0"), "LTRIM")
+	if stressExists(t, db, "d:l") {
+		t.Fatal("LTRIM did not delete empty list")
+	}
+
+	// set: SPOP count 删空
+	stressInt(t, stressExec(t, db, "SADD", "d:s", "a", "b"), "SADD")
+	stressMulti(t, stressExec(t, db, "SPOP", "d:s", "2"), "SPOP", "d:s", "2")
+	if stressExists(t, db, "d:s") {
+		t.Fatal("SPOP count did not delete empty set")
+	}
+	// SPOP 无 count 应返回 bulk
+	stressInt(t, stressExec(t, db, "SADD", "d:s2", "a"), "SADD")
+	if _, ok := stressBulk(t, stressExec(t, db, "SPOP", "d:s2"), "SPOP", "d:s2"); !ok {
+		t.Fatal("SPOP without count should return bulk")
+	}
+	if stressExists(t, db, "d:s2") {
+		t.Fatal("SPOP did not delete empty set")
+	}
+
+	// zset: 四种删除路径
+	cases := []struct {
+		name string
+		cmd  []string
+	}{
+		{"zrem", []string{"ZREM", "d:z", "a"}},
+		{"zremrangebyrank", []string{"ZREMRANGEBYRANK", "d:z", "0", "-1"}},
+		{"zremrangebyscore", []string{"ZREMRANGEBYSCORE", "d:z", "-inf", "+inf"}},
+		{"zremrangebylex", []string{"ZREMRANGEBYLEX", "d:z", "-", "+"}},
+		{"zpopmin", []string{"ZPOPMIN", "d:z", "1"}},
+	}
+	for _, c := range cases {
+		stressExec(t, db, "DEL", "d:z")
+		stressInt(t, stressExec(t, db, "ZADD", "d:z", "1", "a"), "ZADD")
+		stressNoErr(t, stressExec(t, db, c.cmd...), c.cmd...)
+		if stressExists(t, db, "d:z") {
+			t.Fatalf("%s did not delete empty zset", c.name)
+		}
+	}
+	// 不存在的 zset：ZREMRANGEBYSCORE 应返回整数 0，而不是空数组
+	if n := stressInt(t, stressExec(t, db, "ZREMRANGEBYSCORE", "d:missing", "-inf", "+inf"), "ZREMRANGEBYSCORE"); n != 0 {
+		t.Fatalf("ZREMRANGEBYSCORE missing: got %d", n)
+	}
+}

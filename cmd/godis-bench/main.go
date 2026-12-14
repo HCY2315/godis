@@ -50,6 +50,8 @@ var (
 	keySpace  = flag.Int("keys", 10000, "key space size")
 	valueSize = flag.Int("size", 100, "value size in bytes")
 	msetKeys  = flag.Int("mset-keys", 5, "keys per mset/mget command")
+	vecDim    = flag.Int("vdim", 128, "vector dimension for vadd/vsearch")
+	vecCount  = flag.Int("vcount", 5000, "preloaded vectors for vsearch")
 	timeout   = flag.Duration("timeout", 10*time.Second, "per-operation timeout")
 	keyPrefix = flag.String("prefix", "bench", "key prefix")
 )
@@ -290,6 +292,20 @@ func buildValue(size int) string {
 	return strings.Repeat("x", size)
 }
 
+// benchVec / benchVDim 由 main 初始化，buildArgs 在热路径上直接复用。
+var (
+	benchVec  string
+	benchVDim int
+)
+
+func buildVector(dim int, salt int) string {
+	parts := make([]string, dim)
+	for i := range parts {
+		parts[i] = strconv.FormatFloat(float64((salt*17+i*13)%1000)/1000.0, 'f', 4, 64)
+	}
+	return strings.Join(parts, ",")
+}
+
 func buildArgs(opName string, keys []string, msetKeyCount, seq int, value string) []string {
 	key := func(i int) string { return keys[i%len(keys)] }
 	switch opName {
@@ -323,6 +339,20 @@ func buildArgs(opName string, keys []string, msetKeyCount, seq int, value string
 		return []string{"LPOP", key(seq)}
 	case "rpop":
 		return []string{"RPOP", key(seq)}
+	case "lrange":
+		return []string{"LRANGE", key(seq), "0", "20"}
+	case "setbit":
+		return []string{"SETBIT", key(seq), strconv.Itoa(seq % 100000), "1"}
+	case "getbit":
+		return []string{"GETBIT", key(seq), strconv.Itoa(seq % 100000)}
+	case "geoadd":
+		return []string{"GEOADD", key(seq), "116.397", "39.908", fmt.Sprintf("m%d", seq)}
+	case "geopos":
+		return []string{"GEOPOS", key(seq), "m0"}
+	case "vadd":
+		return []string{"VADD", key(seq), fmt.Sprintf("e%d", seq), benchVec}
+	case "vsearch":
+		return []string{"VSEARCH", "bench:vec", benchVec, "KNN", "10"}
 	case "mset":
 		args := []string{"MSET"}
 		for i := 0; i < msetKeyCount; i++ {
@@ -342,7 +372,8 @@ func buildArgs(opName string, keys []string, msetKeyCount, seq int, value string
 func isValidOp(name string) bool {
 	switch name {
 	case "ping", "set", "get", "incr", "del", "hset", "hget", "sadd", "sismember",
-		"zadd", "zscore", "lpush", "rpush", "lpop", "rpop", "mset", "mget":
+		"zadd", "zscore", "lpush", "rpush", "lpop", "rpop", "lrange", "setbit", "getbit",
+		"geoadd", "geopos", "vadd", "vsearch", "mset", "mget":
 		return true
 	}
 	return false
@@ -355,6 +386,102 @@ func isValidOp(name string) bool {
 type pendingCmd struct {
 	args  []string
 	start time.Time
+}
+
+// preload 为读命令准备数据，避免压测“查不存在的 key”得到虚高 QPS。
+// 只用于单机/代理模式；集群直连模式应让客户端按 slot 自行铺数据。
+func preload(seed, opName, value string, keys []string, vdim, vcount int) error {
+	cs := newConnSet()
+	defer cs.close()
+	pc, err := cs.get(seed)
+	if err != nil {
+		return err
+	}
+	writeBatch := func(cmds [][]string) error {
+		for _, args := range cmds {
+			if _, err := pc.bw.Write(encodeCmd(args...)); err != nil {
+				return err
+			}
+		}
+		if err := pc.bw.Flush(); err != nil {
+			return err
+		}
+		for range cmds {
+			errText, err := readReply(pc.br)
+			if err != nil {
+				return err
+			}
+			if errText != "" {
+				return fmt.Errorf("preload error: %s", errText)
+			}
+		}
+		return nil
+	}
+
+	switch opName {
+	case "get":
+		const batch = 1000
+		for start := 0; start < len(keys); start += batch {
+			end := start + batch
+			if end > len(keys) {
+				end = len(keys)
+			}
+			cmds := make([][]string, 0, end-start)
+			for _, k := range keys[start:end] {
+				cmds = append(cmds, []string{"SET", k, value})
+			}
+			if err := writeBatch(cmds); err != nil {
+				return err
+			}
+		}
+	case "hget", "sismember", "zscore", "getbit", "geopos", "lrange":
+		const batch = 500
+		for start := 0; start < len(keys); start += batch {
+			end := start + batch
+			if end > len(keys) {
+				end = len(keys)
+			}
+			cmds := make([][]string, 0, (end-start)*10)
+			for _, k := range keys[start:end] {
+				switch opName {
+				case "hget":
+					cmds = append(cmds, []string{"HSET", k, "f", value})
+				case "sismember":
+					cmds = append(cmds, []string{"SADD", k, value})
+				case "zscore":
+					cmds = append(cmds, []string{"ZADD", k, "1", value})
+				case "getbit":
+					cmds = append(cmds, []string{"SETBIT", k, "1", "1"})
+				case "geopos":
+					cmds = append(cmds, []string{"GEOADD", k, "116.397", "39.908", "m0"})
+				case "lrange":
+					for i := 0; i < 10; i++ {
+						cmds = append(cmds, []string{"RPUSH", k, fmt.Sprintf("v%d", i)})
+					}
+				}
+			}
+			if err := writeBatch(cmds); err != nil {
+				return err
+			}
+		}
+	case "vsearch":
+		const batch = 200
+		for start := 0; start < vcount; start += batch {
+			end := start + batch
+			if end > vcount {
+				end = vcount
+			}
+			args := make([]string, 0, 3+(end-start)*3)
+			args = append(args, "VADDM", "bench:vec", strconv.Itoa(vdim))
+			for i := start; i < end; i++ {
+				args = append(args, fmt.Sprintf("e%d", i), buildVector(vdim, i), "")
+			}
+			if err := writeBatch([][]string{args}); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func main() {
@@ -390,6 +517,13 @@ func main() {
 	perWorker := *total / *conns
 	if perWorker == 0 {
 		perWorker = 1
+	}
+
+	benchVDim = *vecDim
+	benchVec = buildVector(*vecDim, 7)
+	if err := preload(seed, *op, value, keys, *vecDim, *vecCount); err != nil {
+		fmt.Fprintf(os.Stderr, "preload failed: %v\n", err)
+		os.Exit(1)
 	}
 
 	var (
