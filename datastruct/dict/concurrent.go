@@ -464,6 +464,28 @@ func (dict *ConcurrentDict) toLockIndices(keys []string, reverse bool) []uint32 
 	return indices
 }
 
+// LockKey —— 单 key 加锁快路径，避免构造切片/去重/排序。
+func (dict *ConcurrentDict) LockKey(key string, write bool) {
+	index := dict.spread(key)
+	mu := &dict.table[index].mutex
+	if write {
+		mu.Lock()
+	} else {
+		mu.RLock()
+	}
+}
+
+// UnlockKey —— 与 LockKey 配对。
+func (dict *ConcurrentDict) UnlockKey(key string, write bool) {
+	index := dict.spread(key)
+	mu := &dict.table[index].mutex
+	if write {
+		mu.Unlock()
+	} else {
+		mu.RUnlock()
+	}
+}
+
 // RWLocks —— 用途：同时为一批写 key / 读 key 加锁。
 // 关键细节：先把 key 映射成“分片下标”，去重并排序，再统一加锁，
 // 保证多个命令以相同顺序加锁，避免死锁。这条路径每个命令都会走，是主要开销点。

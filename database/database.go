@@ -164,6 +164,21 @@ func (db *DB) execNormalCommand(cmdLine [][]byte) redis.Reply {
 		return protocol.MakeArgNumErrReply(cmdName)
 	}
 
+	// 单 key 快路径：绝大多数命令只需要锁第一个参数对应的 key。
+	// 省掉 prepare 返回的 []string、去重和排序，同时避免一次切片分配。
+	if cmd.keyMode != 0 {
+		key := string(cmdLine[1])
+		if cmd.keyMode == 1 {
+			db.addVersionOne(key)
+			db.data.LockKey(key, true)
+			defer db.data.UnlockKey(key, true)
+		} else {
+			db.data.LockKey(key, false)
+			defer db.data.UnlockKey(key, false)
+		}
+		return cmd.executor(db, cmdLine[1:])
+	}
+
 	// prepare 解析出该命令要写/读哪些 key
 	prepare := cmd.prepare
 	write, read := prepare(cmdLine[1:])
@@ -351,9 +366,11 @@ func (db *DB) Expire(key string, expireTime time.Time) {
 
 // Persist cancel ttlCmd of key
 func (db *DB) Persist(key string) {
-	db.ttlMap.Remove(key)
-	taskKey := genExpireTask(key)
-	timewheel.Cancel(taskKey)
+	// 只有确实存在 TTL 时才需要拼 taskKey 并取消时间轮任务；
+	// SET 等写命令每次都会调用 Persist，无 TTL 是常态，这里必须走快路径。
+	if _, removed := db.ttlMap.Remove(key); removed > 0 {
+		timewheel.Cancel(genExpireTask(key))
+	}
 }
 
 // IsExpired check whether a key is expired
@@ -371,6 +388,12 @@ func (db *DB) IsExpired(key string) bool {
 }
 
 /* --- add version --- */
+
+// addVersionOne —— 单 key 版本的 addVersion，避免构造切片。
+func (db *DB) addVersionOne(key string) {
+	versionCode := db.GetVersion(key)
+	db.versionMap.Put(key, versionCode+1)
+}
 
 func (db *DB) addVersion(keys ...string) {
 	for _, key := range keys {

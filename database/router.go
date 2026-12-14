@@ -12,9 +12,11 @@
 package database
 
 import (
+	"reflect"
+	"strings"
+
 	"github.com/hdt3213/godis/interface/redis"
 	"github.com/hdt3213/godis/redis/protocol"
-	"strings"
 )
 
 // cmdTable —— 命名含义：command table，命令查找表（全局单例）。
@@ -33,6 +35,9 @@ type command struct {
 	arity int
 	flags int
 	extra *commandExtra
+	// keyMode：0=通用 prepare；1=第一个参数是写 key；2=第一个参数是读 key。
+	// 用于绕过通用路径的切片/去重/排序开销（绝大多数命令都属于这两类）。
+	keyMode uint8
 }
 
 // commandExtra —— 命名含义：命令的额外元信息（面向 COMMAND GETKEYS 等自省命令）。
@@ -61,6 +66,15 @@ func registerCommand(name string, executor ExecFunc, prepare PreFunc, rollback U
 		undo:     rollback,
 		arity:    arity,
 		flags:    flags,
+	}
+	// 一次性识别标准 prepare 函数，运行时只走 O(1) 的单 key 快路径。
+	if prepare != nil {
+		switch reflect.ValueOf(prepare).Pointer() {
+		case reflect.ValueOf(writeFirstKey).Pointer():
+			cmd.keyMode = 1
+		case reflect.ValueOf(readFirstKey).Pointer():
+			cmd.keyMode = 2
+		}
 	}
 	cmdTable[name] = cmd
 	return cmd
