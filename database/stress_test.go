@@ -337,8 +337,8 @@ func TestStressListModel(t *testing.T) {
 				t.Fatalf("LRANGE %s %d %d: got %v want %v (list=%v)", key, start, stop, got, want, list)
 			}
 		case 5:
-			stressOK(t, stressExec(t, db, "LSET", key, "0", "top"), "LSET", key)
 			if len(list) > 0 {
+				stressOK(t, stressExec(t, db, "LSET", key, "0", "top"), "LSET", key)
 				list[0] = "top"
 				model[key] = list
 			}
@@ -448,10 +448,12 @@ func TestStressHashModel(t *testing.T) {
 			}
 		case 5:
 			delta := int64(rnd.Intn(10) - 5)
-			cur, _ := strconv.ParseInt(h[field], 10, 64)
-			got := stressInt(t, stressExec(t, db, "HINCRBY", key, field, strconv.FormatInt(delta, 10)), "HINCRBY", key)
+			// 专用数字字段，避免和 HSET 写入的字符串混用
+			nfield := fmt.Sprintf("n%d", rnd.Intn(5))
+			cur, _ := strconv.ParseInt(h[nfield], 10, 64)
+			got := stressInt(t, stressExec(t, db, "HINCRBY", key, nfield, strconv.FormatInt(delta, 10)), "HINCRBY", key)
 			cur += delta
-			h[field] = strconv.FormatInt(cur, 10)
+			h[nfield] = strconv.FormatInt(cur, 10)
 			if got != cur {
 				t.Fatalf("HINCRBY: got %d want %d", got, cur)
 			}
@@ -681,11 +683,11 @@ func TestStressZSetModel(t *testing.T) {
 				t.Fatalf("ZRANGE %s: got %v want %v", key, got, want)
 			}
 		case 6:
-			got, ok := stressBulk(t, stressExec(t, db, "ZRANK", key, member), "ZRANK", key)
-			_ = got
+			reply := stressExec(t, db, "ZRANK", key, member)
 			_, exists := z[member]
-			if ok != exists {
-				t.Fatalf("ZRANK existence %s %s: got %v want %v", key, member, ok, exists)
+			_, isNull := reply.(*protocol.NullBulkReply)
+			if isNull == exists {
+				t.Fatalf("ZRANK existence %s %s: null=%v exists=%v", key, member, isNull, exists)
 			}
 			if exists {
 				list := zModelList(z)
@@ -885,8 +887,13 @@ func TestStressConcurrentMixedTypes(t *testing.T) {
 		}(w)
 	}
 	wg.Wait()
-	if got := stressInt(t, stressExec(t, db, "GET", "shared:counter"), "GET"); got != workers*rounds {
-		t.Fatalf("shared counter: got %d want %d", got, workers*rounds)
+	got, ok := stressBulk(t, stressExec(t, db, "GET", "shared:counter"), "GET")
+	if !ok {
+		t.Fatal("shared counter missing")
+	}
+	n, _ := strconv.ParseInt(got, 10, 64)
+	if n != workers*rounds {
+		t.Fatalf("shared counter: got %d want %d", n, workers*rounds)
 	}
 	if got := stressInt(t, stressExec(t, db, "SCARD", "shared:set"), "SCARD"); got != workers {
 		t.Fatalf("shared set: got %d want %d", got, workers)

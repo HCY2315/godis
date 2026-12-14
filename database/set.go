@@ -107,7 +107,11 @@ func execSRem(db *DB, args [][]byte) redis.Reply {
 	return protocol.MakeIntReply(int64(counter))
 }
 
-// execSPop removes one or more random members from set
+// execSPop removes one or more random members from set.
+// 与 Redis 对齐：
+//   - SPOP key       -> bulk string（集合为空返回 null）
+//   - SPOP key count -> array
+//   - 删除最后一个成员后删除 key
 func execSPop(db *DB, args [][]byte) redis.Reply {
 	if len(args) != 1 && len(args) != 2 {
 		return protocol.MakeErrReply("ERR wrong number of arguments for 'spop' command")
@@ -118,14 +122,18 @@ func execSPop(db *DB, args [][]byte) redis.Reply {
 	if errReply != nil {
 		return errReply
 	}
+	withCount := len(args) == 2
 	if set == nil {
+		if withCount {
+			return protocol.MakeEmptyMultiBulkReply()
+		}
 		return &protocol.NullBulkReply{}
 	}
 
 	count := 1
-	if len(args) == 2 {
+	if withCount {
 		count64, err := strconv.ParseInt(string(args[1]), 10, 64)
-		if err != nil || count64 <= 0 {
+		if err != nil || count64 < 0 {
 			return protocol.MakeErrReply("ERR value is out of range, must be positive")
 		}
 		count = int(count64)
@@ -135,14 +143,25 @@ func execSPop(db *DB, args [][]byte) redis.Reply {
 	}
 
 	members := set.RandomDistinctMembers(count)
-	result := make([][]byte, len(members))
-	for i, v := range members {
+	for _, v := range members {
 		set.Remove(v)
-		result[i] = []byte(v)
 	}
-
 	if count > 0 {
 		db.addAof(utils.ToCmdLine3("spop", args...))
+	}
+	if set.Len() == 0 {
+		db.Remove(key)
+	}
+
+	if !withCount {
+		if len(members) == 0 {
+			return &protocol.NullBulkReply{}
+		}
+		return protocol.MakeBulkReply([]byte(members[0]))
+	}
+	result := make([][]byte, len(members))
+	for i, v := range members {
+		result[i] = []byte(v)
 	}
 	return protocol.MakeMultiBulkReply(result)
 }

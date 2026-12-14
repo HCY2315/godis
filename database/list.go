@@ -638,6 +638,10 @@ func execLTrim(db *DB, args [][]byte) redis.Reply {
 	for i := 0; i < rightCount && list.Len() > 0; i++ {
 		list.RemoveLast()
 	}
+	// 与 Redis 一致：集合被裁空后删除 key，避免留下空列表和残留 TTL。
+	if list.Len() == 0 {
+		db.Remove(key)
+	}
 
 	db.addAof(utils.ToCmdLine3("ltrim", args...))
 

@@ -75,7 +75,7 @@ func TestSPop(t *testing.T) {
 	}
 
 	result := testDB.Exec(nil, utils.ToCmdLine("spop", key))
-	asserts.AssertMultiBulkReplySize(t, result, 1)
+	asserts.AssertBulkReply(t, result, "") // 只验证类型，不关心随机成员
 
 	currentSize := size - 1
 	for currentSize > 0 {

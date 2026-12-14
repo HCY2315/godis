@@ -459,12 +459,15 @@ func execZRemRangeByScore(db *DB, args [][]byte) redis.Reply {
 		return errReply
 	}
 	if sortedSet == nil {
-		return &protocol.EmptyMultiBulkReply{}
+		return protocol.MakeIntReply(0)
 	}
 
 	removed := sortedSet.RemoveRange(min, max)
 	if removed > 0 {
 		db.addAof(utils.ToCmdLine3("zremrangebyscore", args...))
+	}
+	if sortedSet.Len() == 0 {
+		db.Remove(key)
 	}
 	return protocol.MakeIntReply(removed)
 }
@@ -517,6 +520,9 @@ func execZRemRangeByRank(db *DB, args [][]byte) redis.Reply {
 	if removed > 0 {
 		db.addAof(utils.ToCmdLine3("zremrangebyrank", args...))
 	}
+	if sortedSet.Len() == 0 {
+		db.Remove(key)
+	}
 	return protocol.MakeIntReply(removed)
 }
 
@@ -542,6 +548,9 @@ func execZPopMin(db *DB, args [][]byte) redis.Reply {
 	removed := sortedSet.PopMin(count)
 	if len(removed) > 0 {
 		db.addAof(utils.ToCmdLine3("zpopmin", args...))
+	}
+	if sortedSet.Len() == 0 {
+		db.Remove(key)
 	}
 	result := make([][]byte, 0, len(removed)*2)
 	for _, element := range removed {
@@ -578,6 +587,9 @@ func execZRem(db *DB, args [][]byte) redis.Reply {
 	}
 	if deleted > 0 {
 		db.addAof(utils.ToCmdLine3("zrem", args...))
+	}
+	if sortedSet.Len() == 0 {
+		db.Remove(key)
 	}
 	return protocol.MakeIntReply(deleted)
 }
@@ -737,7 +749,12 @@ func execZRemRangeByLex(db *DB, args [][]byte) redis.Reply {
 	}
 
 	count := sortedSet.RemoveRange(min, max)
-
+	if count > 0 {
+		db.addAof(utils.ToCmdLine3("zremrangebylex", args...))
+	}
+	if sortedSet.Len() == 0 {
+		db.Remove(key)
+	}
 	return protocol.MakeIntReply(count)
 }
 
