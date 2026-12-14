@@ -113,8 +113,9 @@ type Persister struct {
 	cancel     context.CancelFunc
 	db         database.DBEngine        // 存储引擎（重写/加载时用）
 	tmpDBMaker func() database.DBEngine // 生成临时库的工厂（重写时用）
-	//1<<20	1,048,576	1 Mi ≈ 100 万
-	// aofChan —— 命名含义：接收待落盘命令的通道（listenCmd 从这里读）。缓冲极大(1<<20)
+	// aofChan —— 命名含义：接收待落盘命令的通道（listenCmd 从这里读）。
+	// 缓冲 1<<16 条：对 1M QPS 也是约 65ms 的削峰能力，同时避免值类型 payload
+	// 在超大缓冲下占用过多常驻内存。
 	aofChan chan payload
 	// aofFile —— AOF 文件句柄
 	aofFile *os.File
