@@ -36,7 +36,7 @@ import (
 type CmdLine = [][]byte
 
 const (
-	aofQueueSize = 1 << 20
+	aofQueueSize = 1 << 16
 )
 
 /*
@@ -58,32 +58,14 @@ const (
 	FsyncNo = "no"
 )
 
-// payload —— 命名含义：一条待写入 AOF 的命令载荷。
+// payload —— 一条待写入 AOF 的命令载荷。
+//
+// 为什么用值类型而不是 *payload：
+//   - channel 缓冲区会直接保存值，Send 不再需要为每条命令分配一个对象；
+//   - payload 只在 AOF 写盘 goroutine 与 SaveCmdLine 之间传递，拷贝 32B 很便宜。
 type payload struct {
 	cmdLine CmdLine
 	dbIndex int
-	wg      *sync.WaitGroup
-}
-
-// payloadPool —— 复用 payload 对象。payload 只在写盘 goroutine 内部使用：
-// listeners 收到的是 CmdLine（persister.buffer），不会持有 payload 本身。
-var payloadPool = sync.Pool{
-	New: func() interface{} { return &payload{} },
-}
-
-func acquirePayload(cmdLine CmdLine, dbIndex int) *payload {
-	p := payloadPool.Get().(*payload)
-	p.cmdLine = cmdLine
-	p.dbIndex = dbIndex
-	p.wg = nil
-	return p
-}
-
-func releasePayload(p *payload) {
-	p.cmdLine = nil
-	p.dbIndex = 0
-	p.wg = nil
-	payloadPool.Put(p)
 }
 
 // Listener will be called-back after receiving a aof payload
@@ -103,7 +85,7 @@ type Persister struct {
 	tmpDBMaker func() database.DBEngine // 生成临时库的工厂（重写时用）
 	//1<<20	1,048,576	1 Mi ≈ 100 万
 	// aofChan —— 命名含义：接收待落盘命令的通道（listenCmd 从这里读）。缓冲极大(1<<20)
-	aofChan chan *payload
+	aofChan chan payload
 	// aofFile —— AOF 文件句柄
 	aofFile *os.File
 	// aofFilename —— AOF 文件路径
@@ -165,7 +147,7 @@ func NewPersister(db database.DBEngine, filename string, load bool, fsync string
 		return nil, err
 	}
 	persister.aofFile = aofFile
-	persister.aofChan = make(chan *payload, aofQueueSize) // 写命令的异步队列
+	persister.aofChan = make(chan payload, aofQueueSize) // 写命令的异步队列
 	persister.aofFinished = make(chan struct{})
 	persister.listeners = make(map[Listener]struct{})
 	// 【写入阶段】后台 goroutine：从 aofChan 取命令并串行写入文件（见 listenCmd/writeAof）
@@ -198,14 +180,12 @@ func (persister *Persister) SaveCmdLine(dbIndex int, cmdLine CmdLine) {
 	}
 
 	if persister.aofFsync == FsyncAlways {
-		p := acquirePayload(cmdLine, dbIndex)
-		persister.writeBatch([]*payload{p}) // 同步写
-		releasePayload(p)
+		persister.writeBatch([]payload{{cmdLine: cmdLine, dbIndex: dbIndex}}) // 同步写
 		return
 	}
 
 	// 异步：交给 listenCmd goroutine 串行写
-	persister.aofChan <- acquirePayload(cmdLine, dbIndex)
+	persister.aofChan <- payload{cmdLine: cmdLine, dbIndex: dbIndex}
 
 }
 
@@ -216,7 +196,7 @@ const aofBatchSize = 256
 
 // listenCmd —— 后台 goroutine：从 channel 取命令，攒批后一次写入。
 func (persister *Persister) listenCmd() {
-	batch := make([]*payload, 0, aofBatchSize)
+	batch := make([]payload, 0, aofBatchSize)
 	closed := false
 	for !closed {
 		p, ok := <-persister.aofChan
@@ -239,16 +219,13 @@ func (persister *Persister) listenCmd() {
 			}
 		}
 		persister.writeBatch(batch)
-		for _, p := range batch {
-			releasePayload(p)
-		}
 	}
 	persister.aofFinished <- struct{}{}
 }
 
 // writeBatch —— 把一批命令编码进同一个缓冲区，一次 Write 落盘。
 // 同时把整批命令交给 listeners（主从复制）一次处理，减少回调次数。
-func (persister *Persister) writeBatch(payloads []*payload) {
+func (persister *Persister) writeBatch(payloads []payload) {
 	if len(payloads) == 0 {
 		return
 	}
@@ -296,7 +273,7 @@ func (persister *Persister) LoadAof(maxBytes int) {
 	// defer 保证函数结束时恢复该 channel（此后进入正常写盘阶段）。
 	aofChan := persister.aofChan
 	persister.aofChan = nil
-	defer func(aofChan chan *payload) {
+	defer func(aofChan chan payload) {
 		persister.aofChan = aofChan
 	}(aofChan)
 
