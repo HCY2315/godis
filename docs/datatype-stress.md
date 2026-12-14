@@ -120,7 +120,7 @@ Godis vs Redis 7.4.12（同机、host 网络、无 AOF、value 100B）：
 
 ## 5. 热路径优化（本轮压测后的第二轮）
 
-针对压测暴露的“单命令分配多、P32 写路径不如 Redis”问题，做了 6 处优化：
+针对压测暴露的“单命令分配多、P32 写路径不如 Redis”问题，做了 7 处优化：
 
 1. **单 key 锁快路径**：`RWLocks/RWUnLocks` 用栈数组去重 + 插入排序，
    替代 map/slice/sort；单 key 命令直接 `LockKey/UnlockKey`。
@@ -131,6 +131,8 @@ Godis vs Redis 7.4.12（同机、host 网络、无 AOF、value 100B）：
    `utils.ToCmdLine3`，SET 每条省约 100B。
 5. **`Persist` 快路径**：没有 TTL 时不再拼 `expire:key` 并取消时间轮任务。
 6. **单 key 版本号**：`addVersionOne` 避免构造 `[]string`。
+7. **AOF 队列/命令池**：`aofChan` 改值类型、命令名缓存、`CmdLine` 切片池化，
+   AOF 命令侧分配 224B/7 次 → **80B/5 次**（与无 AOF 的字节数相同）。
 
 单命令基准（`go test -bench BenchmarkExec...`，同机）：
 

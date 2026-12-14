@@ -159,6 +159,19 @@ ZADD 分配 96B/6 次 → 32B/3 次，P32 1.38M → 1.93M。
 实测：代理 SET P32 345k → **1.33M**，与直连 1.28–1.33M 持平；P1 141k → 255k。
 回滚开关：`cluster-disable-raw-relay yes`。
 
+### 2.7 AOF 命令池
+
+AOF 开启时每条写命令都要构造 `CmdLine`、入队、批量编码。优化后：
+
+- `payload` 改为值类型放进 channel，避免每条命令一个对象；
+- 命令名用只读 `[]byte` 缓存；
+- `CmdLine` 的 `[][]byte` 头部数组池化（`aof.AcquireLineBuf/ReleaseLineBuf`），
+  persister 在写盘和复制 listener 回调完成后归还；
+- `aofEnabled=false` 时整条命令构造直接跳过。
+
+结果：AOF 命令侧 224B/7 allocs → **80B/5 allocs**，与无 AOF 的字节数相同；
+AOF P32 仍约 1.3M QPS，说明瓶颈已转到写盘协程/编码/syscall。
+
 ---|---:|
 | 1 万 × 128 维 | ~0.56 ms |
 | 1 万 × 768 维 | ~1.7 ms |
@@ -209,6 +222,19 @@ ZADD 分配 96B/6 次 → 32B/3 次，P32 1.38M → 1.93M。
 
 实测：代理 SET P32 345k → **1.33M**，与直连 1.28–1.33M 持平；P1 141k → 255k。
 回滚开关：`cluster-disable-raw-relay yes`。
+
+### 2.7 AOF 命令池
+
+AOF 开启时每条写命令都要构造 `CmdLine`、入队、批量编码。优化后：
+
+- `payload` 改为值类型放进 channel，避免每条命令一个对象；
+- 命令名用只读 `[]byte` 缓存；
+- `CmdLine` 的 `[][]byte` 头部数组池化（`aof.AcquireLineBuf/ReleaseLineBuf`），
+  persister 在写盘和复制 listener 回调完成后归还；
+- `aofEnabled=false` 时整条命令构造直接跳过。
+
+结果：AOF 命令侧 224B/7 allocs → **80B/5 allocs**，与无 AOF 的字节数相同；
+AOF P32 仍约 1.3M QPS，说明瓶颈已转到写盘协程/编码/syscall。
 
 ---
 
