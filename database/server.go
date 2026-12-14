@@ -5,7 +5,6 @@ import (
 	"os"
 	"runtime/debug"
 	"strconv"
-	"strings"
 	"sync/atomic"
 	"time"
 
@@ -202,7 +201,7 @@ func (server *Server) Exec(c redis.Connection, cmdLine [][]byte) (result redis.R
 			result = &protocol.UnknownErrReply{}
 		}
 	}()
-	cmdName = strings.ToLower(string(cmdLine[0]))
+	cmdName = lowerCommandName(cmdLine[0])
 	metricsLabel = cmdName
 	if _, ok := cmdTable[cmdName]; !ok {
 		metricsLabel = "other"

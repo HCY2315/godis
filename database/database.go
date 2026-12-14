@@ -122,7 +122,7 @@ func makeBasicDB() *DB {
 // 否则走普通命令执行路径。
 func (db *DB) Exec(c redis.Connection, cmdLine [][]byte) redis.Reply {
 	// 事务控制命令及其它不能放入事务队列的命令
-	cmdName := strings.ToLower(string(cmdLine[0]))
+	cmdName := lowerCommandName(cmdLine[0])
 	if cmdName == "multi" {
 		if len(cmdLine) != 1 {
 			return protocol.MakeArgNumErrReply(cmdName)
@@ -155,13 +155,13 @@ func (db *DB) Exec(c redis.Connection, cmdLine [][]byte) redis.Reply {
 // 流程：查表 → 校验参数 → 提取读写 key → 更新版本号 → 按 key 加锁 → 执行 → 解锁。
 // 【性能关键点】这里的 addVersion + 构造写 key 的 map 锁是每条命令的固定开销。
 func (db *DB) execNormalCommand(cmdLine [][]byte) redis.Reply {
-	cmdName := strings.ToLower(string(cmdLine[0])) // 注意：每条命令一次 ToLower 分配
-	cmd, ok := cmdTable[cmdName]
+	cmd, ok := lookupCommand(cmdLine[0])
 	if !ok {
+		cmdName := strings.ToLower(string(cmdLine[0]))
 		return protocol.MakeErrReply("ERR unknown command '" + cmdName + "'")
 	}
 	if !validateArity(cmd.arity, cmdLine) {
-		return protocol.MakeArgNumErrReply(cmdName)
+		return protocol.MakeArgNumErrReply(cmd.name)
 	}
 
 	// 单 key 快路径：绝大多数命令只需要锁第一个参数对应的 key。
@@ -200,7 +200,7 @@ func (db *DB) execWithLock(cmdLine [][]byte) redis.Reply {
 		return protocol.MakeErrReply("ERR unknown command '" + cmdName + "'")
 	}
 	if !validateArity(cmd.arity, cmdLine) {
-		return protocol.MakeArgNumErrReply(cmdName)
+		return protocol.MakeArgNumErrReply(cmd.name)
 	}
 	fun := cmd.executor
 	return fun(db, cmdLine[1:])

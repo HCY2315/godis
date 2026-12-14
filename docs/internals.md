@@ -118,6 +118,22 @@ gnet 内部维护「每核一个 event-loop」，`OnTraffic` 里同步完成解�
 持久化上，`VADDM` 作为批量装载命令被 `EntityToCmd` 使用；RDB 则把向量集合编码成
 带 magic 前缀的 string，加载时再还原，避免扩展第三方 rdb 库的对象类型。
 
+### 2.5 命令热路径优化
+
+压测发现单命令执行有 10+ 次分配，P32 写吞吐被 GC/锁开销限制。优化点：
+
+| 优化 | 做法 |
+|---|---|
+| 命令查找 | ASCII 手工转小写到栈缓冲；`cmdTable[string(buf[:n])]` 免分配查询；已知命令直接复用注册表小写名 |
+| 单 key 锁 | `keyMode` 元数据直接 `LockKey/UnlockKey`；批量锁用栈数组去重 + 插入排序 |
+| AOF 构造 | `aofEnabled=false` 时 `addAofCmd` 直接返回，不构造 `ToCmdLine3` |
+| TTL 清理 | `Persist` 先看 `ttlMap.Remove` 是否真的删掉，无 TTL 时不拼 taskKey |
+| 版本号 | `addVersionOne` 避免构造 `[]string` |
+
+效果：SET 1543→349 ns、GET 638→186 ns、ZADD 1128→393 ns；P32 SET 553k→2.30M QPS。
+注意：`Server.flushDB` 替换 DB 时必须继承 `aofEnabled`，否则 AOF 会静默失效
+（该问题由 `TestAof` 捕获）。
+
 ---|---:|
 | 1 万 × 128 维 | ~0.56 ms |
 | 1 万 × 768 维 | ~1.7 ms |
@@ -127,6 +143,22 @@ gnet 内部维护「每核一个 event-loop」，`OnTraffic` 里同步完成解�
 Flat 的复杂度是 O(n·d)，所以更大的集合必须走 HNSW（`docs/ai-direction.md`）。
 持久化上，`VADDM` 作为批量装载命令被 `EntityToCmd` 使用；RDB 则把向量集合编码成
 带 magic 前缀的 string，加载时再还原，避免扩展第三方 rdb 库的对象类型。
+
+### 2.5 命令热路径优化
+
+压测发现单命令执行有 10+ 次分配，P32 写吞吐被 GC/锁开销限制。优化点：
+
+| 优化 | 做法 |
+|---|---|
+| 命令查找 | ASCII 手工转小写到栈缓冲；`cmdTable[string(buf[:n])]` 免分配查询；已知命令直接复用注册表小写名 |
+| 单 key 锁 | `keyMode` 元数据直接 `LockKey/UnlockKey`；批量锁用栈数组去重 + 插入排序 |
+| AOF 构造 | `aofEnabled=false` 时 `addAofCmd` 直接返回，不构造 `ToCmdLine3` |
+| TTL 清理 | `Persist` 先看 `ttlMap.Remove` 是否真的删掉，无 TTL 时不拼 taskKey |
+| 版本号 | `addVersionOne` 避免构造 `[]string` |
+
+效果：SET 1543→349 ns、GET 638→186 ns、ZADD 1128→393 ns；P32 SET 553k→2.30M QPS。
+注意：`Server.flushDB` 替换 DB 时必须继承 `aofEnabled`，否则 AOF 会静默失效
+（该问题由 `TestAof` 捕获）。
 
 ---
 

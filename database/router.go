@@ -80,6 +80,41 @@ func registerCommand(name string, executor ExecFunc, prepare PreFunc, rollback U
 	return cmd
 }
 
+// lookupCommand —— 大小写不敏感的命令查找，不分配字符串。
+//
+// 实现要点：
+//   - 命令名都是 ASCII，手工转小写；
+//   - cmdTable[string(buf[:n])] 是 Go 编译器特化的 map 查询，不会为临时
+//     string 分配内存；
+//   - 未知命令才回退到 strings.ToLower（错误路径，可接受一次分配）。
+func lookupCommand(raw []byte) (*command, bool) {
+	if len(raw) == 0 {
+		return nil, false
+	}
+	const maxCommandLen = 32
+	if len(raw) > maxCommandLen {
+		cmd, ok := cmdTable[strings.ToLower(string(raw))]
+		return cmd, ok
+	}
+	var buf [maxCommandLen]byte
+	for i, b := range raw {
+		if b >= 'A' && b <= 'Z' {
+			b += 'a' - 'A'
+		}
+		buf[i] = b
+	}
+	cmd, ok := cmdTable[string(buf[:len(raw)])]
+	return cmd, ok
+}
+
+// lowerCommandName —— 返回小写命令名；已知命令直接复用注册表里的字符串，零分配。
+func lowerCommandName(raw []byte) string {
+	if cmd, ok := lookupCommand(raw); ok {
+		return cmd.name
+	}
+	return strings.ToLower(string(raw))
+}
+
 // registerSpecialCommand registers a special command, such as publish, select, keys, flushAll
 func registerSpecialCommand(name string, arity int, flags int) *command {
 	name = strings.ToLower(name)
