@@ -62,7 +62,7 @@ type DB struct {
 	// addAof —— 命名含义：将命令追加到 AOF 的函数（未开启 AOF 时是空函数）。
 	addAof func(CmdLine)
 	// addAofOwned —— 与 addAof 相同，但允许在 AOF 真正写完后归还 CmdLine 切片。
-	addAofOwned func(CmdLine, *[][]byte, []byte, *[]byte)
+	addAofOwned func(CmdLine, *[][]byte)
 	// aofEnabled —— 是否真的需要写 AOF/复制 backlog。
 	// 未开启时命令层可以跳过 ToCmdLine 的构造，省掉每条写命令的分配。
 	aofEnabled bool

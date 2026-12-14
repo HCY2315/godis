@@ -68,29 +68,6 @@ type payload struct {
 	dbIndex int
 	// lineBuf 非空表示 cmdLine 借自命令切片池，写盘 + listeners 后归还。
 	lineBuf *[][]byte
-	// encoded 是命令协程预编码好的 RESP 字节；encBuf 非空表示它借自池。
-	// encoded == nil 时 writeBatch 回退到现场编码（兼容其它 SaveCmdLine 调用方）。
-	encoded []byte
-	encBuf  *[]byte
-}
-
-// encBufPool —— RESP 预编码缓冲池。
-// 把编码从单写盘协程搬到命令协程后，writer 只做 append/write，
-// 避免单核编码成为 AOF 吞吐上限。
-var encBufPool = sync.Pool{
-	New: func() interface{} {
-		b := make([]byte, 0, 256)
-		return &b
-	},
-}
-
-func AcquireEncBuf() *[]byte {
-	return encBufPool.Get().(*[]byte)
-}
-
-func ReleaseEncBuf(buf *[]byte) {
-	*buf = (*buf)[:0]
-	encBufPool.Put(buf)
 }
 
 func releasePayload(p *payload) {
@@ -98,11 +75,6 @@ func releasePayload(p *payload) {
 		ReleaseLineBuf(p.lineBuf)
 		p.lineBuf = nil
 	}
-	if p.encBuf != nil {
-		ReleaseEncBuf(p.encBuf)
-		p.encBuf = nil
-	}
-	p.encoded = nil
 }
 
 // lineBufPool 复用 CmdLine 的 [][]byte 头部数组。
@@ -246,18 +218,7 @@ func (persister *Persister) SaveCmdLine(dbIndex int, cmdLine CmdLine) {
 // SaveCmdLineOwned —— 与 SaveCmdLine 相同；lineBuf 非空时表示 cmdLine
 // 借自池子，persister 在落盘和 listeners 处理完后负责归还。
 func (persister *Persister) SaveCmdLineOwned(dbIndex int, cmdLine CmdLine, lineBuf *[][]byte) {
-	persister.SaveCmdLineEncoded(dbIndex, cmdLine, lineBuf, nil, nil)
-}
-
-// SaveCmdLineEncoded —— 在 Owned 基础上携带命令协程预编码的 RESP 字节。
-func (persister *Persister) SaveCmdLineEncoded(dbIndex int, cmdLine CmdLine, lineBuf *[][]byte, encoded []byte, encBuf *[]byte) {
-	p := payload{
-		cmdLine: cmdLine,
-		dbIndex: dbIndex,
-		lineBuf: lineBuf,
-		encoded: encoded,
-		encBuf:  encBuf,
-	}
+	p := payload{cmdLine: cmdLine, dbIndex: dbIndex, lineBuf: lineBuf}
 	// 加载 AOF 期间 aofChan 被临时置 nil，避免加载的命令又写回文件
 	if persister.aofChan == nil {
 		releasePayload(&p)
@@ -332,11 +293,7 @@ func (persister *Persister) writeBatch(payloads []payload) {
 			curDB = p.dbIndex
 		}
 		persister.buffer = append(persister.buffer, p.cmdLine)
-		if p.encoded != nil {
-			persister.writeBuf = append(persister.writeBuf, p.encoded...)
-		} else {
-			persister.writeBuf = protocol.AppendMultiBulk(persister.writeBuf, p.cmdLine)
-		}
+		persister.writeBuf = protocol.AppendMultiBulk(persister.writeBuf, p.cmdLine)
 	}
 
 	if _, err := persister.aofFile.Write(persister.writeBuf); err != nil {
