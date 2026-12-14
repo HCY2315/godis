@@ -155,3 +155,27 @@
 | quicklist pageSize = 1024 | `datastruct/list/quicklist.go` |
 | maxmemory 用 HeapAlloc | `database/memory.go` |
 | backlog 上限 10MB | `database/replication_master.go` `maxBacklogSize` |
+
+---
+
+## 11. 本机实测吞吐（2026-12）
+
+同一台 20 核机器、`--network host`、无 AOF、value 100B：
+
+| 操作 | Godis P=1 | Redis P=1 | Godis P=32 | Redis P=32 |
+|---|---:|---:|---:|---:|
+| SET | 187,583 | 66,966 | 553,142 | 565,361 |
+| GET | 249,774 | 70,036 | 1,490,751 | 669,993 |
+| HSET | 235,111 | 97,931 | 1,259,429 | 566,505 |
+| SADD | 212,282 | 67,274 | 1,477,506 | 692,928 |
+| ZADD | 213,632 | 73,024 | 897,188 | 651,206 |
+| VSEARCH | 54,767 | n/a（Redis 7） | 61,650 | n/a |
+
+解读：
+
+- **Godis 的优势是多核吞吐**：P=1 约为 Redis 的 2–4 倍，P=32 多数类型仍有
+  1.5–3 倍；`SET` 持平，说明写路径的锁/分配开销已经接近单线程 Redis 的上限。
+- **Redis 的优势是尾延迟与成熟度**：部分写命令 P32 p99 更稳（ZADD ~15ms vs
+  Godis ~27ms），且功能/生态/工具链完整。
+- 数字受 Docker、CPU 降频、客户端实现影响，只用于同机相对比较；
+  详细方法与 Bug 清单见 `docs/datatype-stress.md`。
