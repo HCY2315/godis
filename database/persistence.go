@@ -135,6 +135,7 @@ func (server *Server) bindPersister(persister *aof.Persister) {
 	// bind SaveCmdLine
 	for _, db := range server.dbSet {
 		singleDB := db.Load().(*DB)
+		singleDB.aofEnabled = true
 		singleDB.addAof = func(line CmdLine) {
 			// 只要存在 persister 就要写：除了 AOF 持久化，主从复制也依赖它
 			// （写命令经 persister 分发给 replAofListener，再进入 replication backlog）。

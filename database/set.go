@@ -9,7 +9,6 @@ import (
 	HashSet "github.com/hdt3213/godis/datastruct/set"
 	"github.com/hdt3213/godis/interface/database"
 	"github.com/hdt3213/godis/interface/redis"
-	"github.com/hdt3213/godis/lib/utils"
 	"github.com/hdt3213/godis/redis/protocol"
 	"strconv"
 	"strings"
@@ -57,7 +56,7 @@ func execSAdd(db *DB, args [][]byte) redis.Reply {
 	for _, member := range members {
 		counter += set.Add(string(member))
 	}
-	db.addAof(utils.ToCmdLine3("sadd", args...))
+	db.addAofCmd("sadd", args...)
 	return protocol.MakeIntReply(int64(counter))
 }
 
@@ -102,7 +101,7 @@ func execSRem(db *DB, args [][]byte) redis.Reply {
 		db.Remove(key)
 	}
 	if counter > 0 {
-		db.addAof(utils.ToCmdLine3("srem", args...))
+		db.addAofCmd("srem", args...)
 	}
 	return protocol.MakeIntReply(int64(counter))
 }
@@ -147,7 +146,7 @@ func execSPop(db *DB, args [][]byte) redis.Reply {
 		set.Remove(v)
 	}
 	if count > 0 {
-		db.addAof(utils.ToCmdLine3("spop", args...))
+		db.addAofCmd("spop", args...)
 	}
 	if set.Len() == 0 {
 		db.Remove(key)
@@ -253,7 +252,7 @@ func execSInterStore(db *DB, args [][]byte) redis.Reply {
 	db.PutEntity(dest, &database.DataEntity{
 		Data: result,
 	})
-	db.addAof(utils.ToCmdLine3("sinterstore", args...))
+	db.addAofCmd("sinterstore", args...)
 	return protocol.MakeIntReply(int64(result.Len()))
 }
 
@@ -293,7 +292,7 @@ func execSUnionStore(db *DB, args [][]byte) redis.Reply {
 	db.PutEntity(dest, &database.DataEntity{
 		Data: result,
 	})
-	db.addAof(utils.ToCmdLine3("sunionstore", args...))
+	db.addAofCmd("sunionstore", args...)
 	return protocol.MakeIntReply(int64(result.Len()))
 }
 
@@ -332,7 +331,7 @@ func execSDiffStore(db *DB, args [][]byte) redis.Reply {
 	db.PutEntity(dest, &database.DataEntity{
 		Data: result,
 	})
-	db.addAof(utils.ToCmdLine3("sdiffstore", args...))
+	db.addAofCmd("sdiffstore", args...)
 	return protocol.MakeIntReply(int64(result.Len()))
 }
 

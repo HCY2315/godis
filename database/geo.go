@@ -13,7 +13,6 @@ import (
 	"github.com/hdt3213/godis/datastruct/sortedset"
 	"github.com/hdt3213/godis/interface/redis"
 	"github.com/hdt3213/godis/lib/geohash"
-	"github.com/hdt3213/godis/lib/utils"
 	"github.com/hdt3213/godis/redis/protocol"
 )
 
@@ -58,7 +57,7 @@ func execGeoAdd(db *DB, args [][]byte) redis.Reply {
 			i++
 		}
 	}
-	db.addAof(utils.ToCmdLine3("geoadd", args...))
+	db.addAofCmd("geoadd", args...)
 	return protocol.MakeIntReply(int64(i))
 }
 

@@ -402,6 +402,49 @@ func (dict *ConcurrentDict) Clear() {
 	*dict = *MakeConcurrent(dict.shardCount)
 }
 
+const stackLockKeys = 8
+
+// appendLockIndices 把 keys 的分片下标去重后追加到 buf。
+// 只在 buf 容量足够时使用，调用方用栈上的定长数组避免堆分配。
+func (dict *ConcurrentDict) appendLockIndices(buf []uint32, keys []string) []uint32 {
+	for _, key := range keys {
+		idx := dict.spread(key)
+		dup := false
+		for _, x := range buf {
+			if x == idx {
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			buf = append(buf, idx)
+		}
+	}
+	return buf
+}
+
+// sortUint32Asc —— 小数组插入排序，避免 sort.Slice 的反射/闭包开销。
+func sortUint32Asc(s []uint32) {
+	for i := 1; i < len(s); i++ {
+		v := s[i]
+		j := i - 1
+		for j >= 0 && s[j] > v {
+			s[j+1] = s[j]
+			j--
+		}
+		s[j+1] = v
+	}
+}
+
+func containsUint32(s []uint32, v uint32) bool {
+	for _, x := range s {
+		if x == v {
+			return true
+		}
+	}
+	return false
+}
+
 func (dict *ConcurrentDict) toLockIndices(keys []string, reverse bool) []uint32 {
 	indexMap := make(map[uint32]struct{})
 	for _, key := range keys {
@@ -425,9 +468,33 @@ func (dict *ConcurrentDict) toLockIndices(keys []string, reverse bool) []uint32 
 // 关键细节：先把 key 映射成“分片下标”，去重并排序，再统一加锁，
 // 保证多个命令以相同顺序加锁，避免死锁。这条路径每个命令都会走，是主要开销点。
 func (dict *ConcurrentDict) RWLocks(writeKeys []string, readKeys []string) {
+	total := len(writeKeys) + len(readKeys)
+	if total == 0 {
+		return
+	}
+	if total <= stackLockKeys {
+		// 快路径：绝大多数命令只涉及 1~2 个 key。
+		// 用栈数组做去重 + 插入排序，避免 map/slice/sort 的多次分配。
+		var allBuf [stackLockKeys]uint32
+		var writeBuf [stackLockKeys]uint32
+		all := dict.appendLockIndices(allBuf[:0], writeKeys)
+		all = dict.appendLockIndices(all, readKeys)
+		writes := dict.appendLockIndices(writeBuf[:0], writeKeys)
+		sortUint32Asc(all)
+		for _, index := range all {
+			mu := &dict.table[index].mutex
+			if containsUint32(writes, index) {
+				mu.Lock()
+			} else {
+				mu.RLock()
+			}
+		}
+		return
+	}
+
 	keys := append(writeKeys, readKeys...)
 	indices := dict.toLockIndices(keys, false)
-	writeIndexSet := make(map[uint32]struct{})
+	writeIndexSet := make(map[uint32]struct{}, len(writeKeys))
 	for _, wKey := range writeKeys {
 		idx := dict.spread(wKey)
 		writeIndexSet[idx] = struct{}{}
@@ -482,9 +549,33 @@ func (dict *ConcurrentDict) TryRWLocks(writeKeys []string, readKeys []string) bo
 
 // RWUnLocks unlocks write keys and read keys together. allow duplicate keys
 func (dict *ConcurrentDict) RWUnLocks(writeKeys []string, readKeys []string) {
+	total := len(writeKeys) + len(readKeys)
+	if total == 0 {
+		return
+	}
+	if total <= stackLockKeys {
+		var allBuf [stackLockKeys]uint32
+		var writeBuf [stackLockKeys]uint32
+		all := dict.appendLockIndices(allBuf[:0], writeKeys)
+		all = dict.appendLockIndices(all, readKeys)
+		writes := dict.appendLockIndices(writeBuf[:0], writeKeys)
+		sortUint32Asc(all)
+		// 逆序释放，与加锁顺序相反。
+		for i := len(all) - 1; i >= 0; i-- {
+			index := all[i]
+			mu := &dict.table[index].mutex
+			if containsUint32(writes, index) {
+				mu.Unlock()
+			} else {
+				mu.RUnlock()
+			}
+		}
+		return
+	}
+
 	keys := append(writeKeys, readKeys...)
 	indices := dict.toLockIndices(keys, true)
-	writeIndexSet := make(map[uint32]struct{})
+	writeIndexSet := make(map[uint32]struct{}, len(writeKeys))
 	for _, wKey := range writeKeys {
 		idx := dict.spread(wKey)
 		writeIndexSet[idx] = struct{}{}

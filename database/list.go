@@ -125,7 +125,7 @@ func execLPop(db *DB, args [][]byte) redis.Reply {
 		if list.Len() == 0 {
 			db.Remove(key)
 		}
-		db.addAof(utils.ToCmdLine3("lpop", args...))
+		db.addAofCmd("lpop", args...)
 		return protocol.MakeMultiBulkReply(vals)
 	}
 
@@ -133,7 +133,7 @@ func execLPop(db *DB, args [][]byte) redis.Reply {
 	if list.Len() == 0 {
 		db.Remove(key)
 	}
-	db.addAof(utils.ToCmdLine3("lpop", args...))
+	db.addAofCmd("lpop", args...)
 	return protocol.MakeBulkReply(val)
 }
 
@@ -192,7 +192,7 @@ func execLPush(db *DB, args [][]byte) redis.Reply {
 		list.Insert(0, value)
 	}
 
-	db.addAof(utils.ToCmdLine3("lpush", args...))
+	db.addAofCmd("lpush", args...)
 	return protocol.MakeIntReply(int64(list.Len()))
 }
 
@@ -224,7 +224,7 @@ func execLPushX(db *DB, args [][]byte) redis.Reply {
 	for _, value := range values {
 		list.Insert(0, value)
 	}
-	db.addAof(utils.ToCmdLine3("lpushx", args...))
+	db.addAofCmd("lpushx", args...)
 	return protocol.MakeIntReply(int64(list.Len()))
 }
 
@@ -323,7 +323,7 @@ func execLRem(db *DB, args [][]byte) redis.Reply {
 		db.Remove(key)
 	}
 	if removed > 0 {
-		db.addAof(utils.ToCmdLine3("lrem", args...))
+		db.addAofCmd("lrem", args...)
 	}
 
 	return protocol.MakeIntReply(int64(removed))
@@ -359,7 +359,7 @@ func execLSet(db *DB, args [][]byte) redis.Reply {
 	}
 
 	list.Set(index, value)
-	db.addAof(utils.ToCmdLine3("lset", args...))
+	db.addAofCmd("lset", args...)
 	return &protocol.OkReply{}
 }
 
@@ -427,7 +427,7 @@ func execRPop(db *DB, args [][]byte) redis.Reply {
 		if list.Len() == 0 {
 			db.Remove(key)
 		}
-		db.addAof(utils.ToCmdLine3("rpop", args...))
+		db.addAofCmd("rpop", args...)
 		return protocol.MakeMultiBulkReply(vals)
 	}
 
@@ -435,7 +435,7 @@ func execRPop(db *DB, args [][]byte) redis.Reply {
 	if list.Len() == 0 {
 		db.Remove(key)
 	}
-	db.addAof(utils.ToCmdLine3("rpop", args...))
+	db.addAofCmd("rpop", args...)
 	return protocol.MakeBulkReply(val)
 }
 
@@ -513,7 +513,7 @@ func execRPopLPush(db *DB, args [][]byte) redis.Reply {
 		db.Remove(sourceKey)
 	}
 
-	db.addAof(utils.ToCmdLine3("rpoplpush", args...))
+	db.addAofCmd("rpoplpush", args...)
 	return protocol.MakeBulkReply(val)
 }
 
@@ -556,7 +556,7 @@ func execRPush(db *DB, args [][]byte) redis.Reply {
 	for _, value := range values {
 		list.Add(value)
 	}
-	db.addAof(utils.ToCmdLine3("rpush", args...))
+	db.addAofCmd("rpush", args...)
 	return protocol.MakeIntReply(int64(list.Len()))
 }
 
@@ -591,7 +591,7 @@ func execRPushX(db *DB, args [][]byte) redis.Reply {
 	for _, value := range values {
 		list.Add(value)
 	}
-	db.addAof(utils.ToCmdLine3("rpushx", args...))
+	db.addAofCmd("rpushx", args...)
 
 	return protocol.MakeIntReply(int64(list.Len()))
 }
@@ -643,7 +643,7 @@ func execLTrim(db *DB, args [][]byte) redis.Reply {
 		db.Remove(key)
 	}
 
-	db.addAof(utils.ToCmdLine3("ltrim", args...))
+	db.addAofCmd("ltrim", args...)
 
 	return protocol.MakeOkReply()
 }
@@ -687,7 +687,7 @@ func execLInsert(db *DB, args [][]byte) redis.Reply {
 		list.Insert(index+1, val)
 	}
 
-	db.addAof(utils.ToCmdLine3("linsert", args...))
+	db.addAofCmd("linsert", args...)
 
 	return protocol.MakeIntReply(int64(list.Len()))
 }

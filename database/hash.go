@@ -9,7 +9,6 @@ import (
 	Dict "github.com/hdt3213/godis/datastruct/dict"
 	"github.com/hdt3213/godis/interface/database"
 	"github.com/hdt3213/godis/interface/redis"
-	"github.com/hdt3213/godis/lib/utils"
 	"github.com/hdt3213/godis/redis/protocol"
 	"strconv"
 	"strings"
@@ -57,7 +56,7 @@ func execHSet(db *DB, args [][]byte) redis.Reply {
 	}
 
 	result := dict.Put(field, value)
-	db.addAof(utils.ToCmdLine3("hset", args...))
+	db.addAofCmd("hset", args...)
 	return protocol.MakeIntReply(int64(result))
 }
 
@@ -81,7 +80,7 @@ func execHSetNX(db *DB, args [][]byte) redis.Reply {
 
 	result := dict.PutIfAbsent(field, value)
 	if result > 0 {
-		db.addAof(utils.ToCmdLine3("hsetnx", args...))
+		db.addAofCmd("hsetnx", args...)
 
 	}
 	return protocol.MakeIntReply(int64(result))
@@ -160,7 +159,7 @@ func execHDel(db *DB, args [][]byte) redis.Reply {
 		db.Remove(key)
 	}
 	if deleted > 0 {
-		db.addAof(utils.ToCmdLine3("hdel", args...))
+		db.addAofCmd("hdel", args...)
 	}
 
 	return protocol.MakeIntReply(int64(deleted))
@@ -239,7 +238,7 @@ func execHMSet(db *DB, args [][]byte) redis.Reply {
 		value := values[i]
 		dict.Put(field, value)
 	}
-	db.addAof(utils.ToCmdLine3("hmset", args...))
+	db.addAofCmd("hmset", args...)
 	return &protocol.OkReply{}
 }
 
@@ -373,7 +372,7 @@ func execHIncrBy(db *DB, args [][]byte) redis.Reply {
 	value, exists := dict.Get(field)
 	if !exists {
 		dict.Put(field, args[2])
-		db.addAof(utils.ToCmdLine3("hincrby", args...))
+		db.addAofCmd("hincrby", args...)
 		return protocol.MakeIntReply(delta)
 	}
 	val, err := strconv.ParseInt(string(value.([]byte)), 10, 64)
@@ -383,7 +382,7 @@ func execHIncrBy(db *DB, args [][]byte) redis.Reply {
 	val += delta
 	bytes := []byte(strconv.FormatInt(val, 10))
 	dict.Put(field, bytes)
-	db.addAof(utils.ToCmdLine3("hincrby", args...))
+	db.addAofCmd("hincrby", args...)
 	return protocol.MakeIntReply(val)
 }
 
@@ -412,7 +411,7 @@ func execHIncrByFloat(db *DB, args [][]byte) redis.Reply {
 	value, exists := dict.Get(field)
 	if !exists {
 		dict.Put(field, args[2])
-		db.addAof(utils.ToCmdLine3("hincrbyfloat", args...))
+		db.addAofCmd("hincrbyfloat", args...)
 		return protocol.MakeBulkReply(args[2])
 	}
 	val, err := strconv.ParseFloat(string(value.([]byte)), 64)
@@ -422,7 +421,7 @@ func execHIncrByFloat(db *DB, args [][]byte) redis.Reply {
 	result := val + delta
 	resultBytes := []byte(strconv.FormatFloat(result, 'f', -1, 64))
 	dict.Put(field, resultBytes)
-	db.addAof(utils.ToCmdLine3("hincrbyfloat", args...))
+	db.addAofCmd("hincrbyfloat", args...)
 	return protocol.MakeBulkReply(resultBytes)
 }
 

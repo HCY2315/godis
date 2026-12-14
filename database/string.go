@@ -215,7 +215,7 @@ func execSet(db *DB, args [][]byte) redis.Reply {
 			db.addAof(aof.MakeExpireCmd(key, expireTime).Args)
 		} else {
 			db.Persist(key) // override ttl
-			db.addAof(utils.ToCmdLine3("set", args...))
+			db.addAofCmd("set", args...)
 		}
 	}
 
@@ -233,7 +233,7 @@ func execSetNX(db *DB, args [][]byte) redis.Reply {
 		Data: value,
 	}
 	result := db.PutIfAbsent(key, entity)
-	db.addAof(utils.ToCmdLine3("setnx", args...))
+	db.addAofCmd("setnx", args...)
 	return protocol.MakeIntReply(int64(result))
 }
 
@@ -258,7 +258,7 @@ func execSetEX(db *DB, args [][]byte) redis.Reply {
 	db.PutEntity(key, entity)
 	expireTime := time.Now().Add(time.Duration(ttl) * time.Millisecond)
 	db.Expire(key, expireTime)
-	db.addAof(utils.ToCmdLine3("setex", args...))
+	db.addAofCmd("setex", args...)
 	db.addAof(aof.MakeExpireCmd(key, expireTime).Args)
 	return &protocol.OkReply{}
 }
@@ -283,7 +283,7 @@ func execPSetEX(db *DB, args [][]byte) redis.Reply {
 	db.PutEntity(key, entity)
 	expireTime := time.Now().Add(time.Duration(ttlArg) * time.Millisecond)
 	db.Expire(key, expireTime)
-	db.addAof(utils.ToCmdLine3("setex", args...))
+	db.addAofCmd("setex", args...)
 	db.addAof(aof.MakeExpireCmd(key, expireTime).Args)
 
 	return &protocol.OkReply{}
@@ -321,7 +321,7 @@ func execMSet(db *DB, args [][]byte) redis.Reply {
 		value := values[i]
 		db.PutEntity(key, &database.DataEntity{Data: value})
 	}
-	db.addAof(utils.ToCmdLine3("mset", args...))
+	db.addAofCmd("mset", args...)
 	return &protocol.OkReply{}
 }
 
@@ -383,7 +383,7 @@ func execMSetNX(db *DB, args [][]byte) redis.Reply {
 		value := values[i]
 		db.PutEntity(key, &database.DataEntity{Data: value})
 	}
-	db.addAof(utils.ToCmdLine3("msetnx", args...))
+	db.addAofCmd("msetnx", args...)
 	return protocol.MakeIntReply(1)
 }
 
@@ -399,7 +399,7 @@ func execGetSet(db *DB, args [][]byte) redis.Reply {
 
 	db.PutEntity(key, &database.DataEntity{Data: value})
 	db.Persist(key) // override ttl
-	db.addAof(utils.ToCmdLine3("set", args...))
+	db.addAofCmd("set", args...)
 	if old == nil {
 		return new(protocol.NullBulkReply)
 	}
@@ -420,7 +420,7 @@ func execGetDel(db *DB, args [][]byte) redis.Reply {
 	db.Remove(key)
 
 	// We convert to del command to write aof
-	db.addAof(utils.ToCmdLine3("del", args...))
+	db.addAofCmd("del", args...)
 	return protocol.MakeBulkReply(old)
 }
 
@@ -440,13 +440,13 @@ func execIncr(db *DB, args [][]byte) redis.Reply {
 		db.PutEntity(key, &database.DataEntity{
 			Data: []byte(strconv.FormatInt(val+1, 10)),
 		})
-		db.addAof(utils.ToCmdLine3("incr", args...))
+		db.addAofCmd("incr", args...)
 		return protocol.MakeIntReply(val + 1)
 	}
 	db.PutEntity(key, &database.DataEntity{
 		Data: []byte("1"),
 	})
-	db.addAof(utils.ToCmdLine3("incr", args...))
+	db.addAofCmd("incr", args...)
 	return protocol.MakeIntReply(1)
 }
 
@@ -472,13 +472,13 @@ func execIncrBy(db *DB, args [][]byte) redis.Reply {
 		db.PutEntity(key, &database.DataEntity{
 			Data: []byte(strconv.FormatInt(val+delta, 10)),
 		})
-		db.addAof(utils.ToCmdLine3("incrby", args...))
+		db.addAofCmd("incrby", args...)
 		return protocol.MakeIntReply(val + delta)
 	}
 	db.PutEntity(key, &database.DataEntity{
 		Data: args[1],
 	})
-	db.addAof(utils.ToCmdLine3("incrby", args...))
+	db.addAofCmd("incrby", args...)
 	return protocol.MakeIntReply(delta)
 }
 
@@ -504,13 +504,13 @@ func execIncrByFloat(db *DB, args [][]byte) redis.Reply {
 		db.PutEntity(key, &database.DataEntity{
 			Data: resultBytes,
 		})
-		db.addAof(utils.ToCmdLine3("incrbyfloat", args...))
+		db.addAofCmd("incrbyfloat", args...)
 		return protocol.MakeBulkReply(resultBytes)
 	}
 	db.PutEntity(key, &database.DataEntity{
 		Data: args[1],
 	})
-	db.addAof(utils.ToCmdLine3("incrbyfloat", args...))
+	db.addAofCmd("incrbyfloat", args...)
 	return protocol.MakeBulkReply(args[1])
 }
 
@@ -530,14 +530,14 @@ func execDecr(db *DB, args [][]byte) redis.Reply {
 		db.PutEntity(key, &database.DataEntity{
 			Data: []byte(strconv.FormatInt(val-1, 10)),
 		})
-		db.addAof(utils.ToCmdLine3("decr", args...))
+		db.addAofCmd("decr", args...)
 		return protocol.MakeIntReply(val - 1)
 	}
 	entity := &database.DataEntity{
 		Data: []byte("-1"),
 	}
 	db.PutEntity(key, entity)
-	db.addAof(utils.ToCmdLine3("decr", args...))
+	db.addAofCmd("decr", args...)
 	return protocol.MakeIntReply(-1)
 }
 
@@ -562,14 +562,14 @@ func execDecrBy(db *DB, args [][]byte) redis.Reply {
 		db.PutEntity(key, &database.DataEntity{
 			Data: []byte(strconv.FormatInt(val-delta, 10)),
 		})
-		db.addAof(utils.ToCmdLine3("decrby", args...))
+		db.addAofCmd("decrby", args...)
 		return protocol.MakeIntReply(val - delta)
 	}
 	valueStr := strconv.FormatInt(-delta, 10)
 	db.PutEntity(key, &database.DataEntity{
 		Data: []byte(valueStr),
 	})
-	db.addAof(utils.ToCmdLine3("decrby", args...))
+	db.addAofCmd("decrby", args...)
 	return protocol.MakeIntReply(-delta)
 }
 
@@ -597,7 +597,7 @@ func execAppend(db *DB, args [][]byte) redis.Reply {
 	db.PutEntity(key, &database.DataEntity{
 		Data: bytes,
 	})
-	db.addAof(utils.ToCmdLine3("append", args...))
+	db.addAofCmd("append", args...)
 	return protocol.MakeIntReply(int64(len(bytes)))
 }
 
@@ -632,7 +632,7 @@ func execSetRange(db *DB, args [][]byte) redis.Reply {
 	db.PutEntity(key, &database.DataEntity{
 		Data: bytes,
 	})
-	db.addAof(utils.ToCmdLine3("setRange", args...))
+	db.addAofCmd("setRange", args...)
 	return protocol.MakeIntReply(int64(len(bytes)))
 }
 
@@ -685,7 +685,7 @@ func execSetBit(db *DB, args [][]byte) redis.Reply {
 	former := bm.GetBit(offset)
 	bm.SetBit(offset, v)
 	db.PutEntity(key, &database.DataEntity{Data: bm.ToBytes()})
-	db.addAof(utils.ToCmdLine3("setBit", args...))
+	db.addAofCmd("setBit", args...)
 	return protocol.MakeIntReply(int64(former))
 }
 

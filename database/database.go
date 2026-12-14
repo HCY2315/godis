@@ -61,6 +61,9 @@ type DB struct {
 
 	// addAof —— 命名含义：将命令追加到 AOF 的函数（未开启 AOF 时是空函数）。
 	addAof func(CmdLine)
+	// aofEnabled —— 是否真的需要写 AOF/复制 backlog。
+	// 未开启时命令层可以跳过 ToCmdLine 的构造，省掉每条写命令的分配。
+	aofEnabled bool
 
 	// 键事件回调：键插入/删除时触发
 	insertCallback database.KeyEventCallback

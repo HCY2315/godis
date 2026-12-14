@@ -31,7 +31,7 @@ func execDel(db *DB, args [][]byte) redis.Reply {
 
 	deleted := db.Removes(keys...)
 	if deleted > 0 {
-		db.addAof(utils.ToCmdLine3("del", args...))
+		db.addAofCmd("del", args...)
 	}
 	return protocol.MakeIntReply(int64(deleted))
 }
@@ -61,7 +61,7 @@ func execExists(db *DB, args [][]byte) redis.Reply {
 // deprecated, use Server.flushDB
 func execFlushDB(db *DB, args [][]byte) redis.Reply {
 	db.Flush()
-	db.addAof(utils.ToCmdLine3("flushdb", args...))
+	db.addAofCmd("flushdb", args...)
 	return &protocol.OkReply{}
 }
 
@@ -126,7 +126,7 @@ func execRename(db *DB, args [][]byte) redis.Reply {
 		expireTime, _ := rawTTL.(time.Time)
 		db.Expire(dest, expireTime)
 	}
-	db.addAof(utils.ToCmdLine3("rename", args...))
+	db.addAofCmd("rename", args...)
 	return &protocol.OkReply{}
 }
 
@@ -159,7 +159,7 @@ func execRenameNx(db *DB, args [][]byte) redis.Reply {
 		expireTime, _ := rawTTL.(time.Time)
 		db.Expire(dest, expireTime)
 	}
-	db.addAof(utils.ToCmdLine3("renamenx", args...))
+	db.addAofCmd("renamenx", args...)
 	return protocol.MakeIntReply(1)
 }
 
@@ -328,7 +328,7 @@ func execPersist(db *DB, args [][]byte) redis.Reply {
 	}
 
 	db.Persist(key)
-	db.addAof(utils.ToCmdLine3("persist", args...))
+	db.addAofCmd("persist", args...)
 	return protocol.MakeIntReply(1)
 }
 

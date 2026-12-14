@@ -9,7 +9,6 @@ import (
 	SortedSet "github.com/hdt3213/godis/datastruct/sortedset"
 	"github.com/hdt3213/godis/interface/database"
 	"github.com/hdt3213/godis/interface/redis"
-	"github.com/hdt3213/godis/lib/utils"
 	"github.com/hdt3213/godis/redis/protocol"
 	"math"
 	"strconv"
@@ -78,7 +77,7 @@ func execZAdd(db *DB, args [][]byte) redis.Reply {
 		}
 	}
 
-	db.addAof(utils.ToCmdLine3("zadd", args...))
+	db.addAofCmd("zadd", args...)
 
 	return protocol.MakeIntReply(int64(i))
 }
@@ -464,7 +463,7 @@ func execZRemRangeByScore(db *DB, args [][]byte) redis.Reply {
 
 	removed := sortedSet.RemoveRange(min, max)
 	if removed > 0 {
-		db.addAof(utils.ToCmdLine3("zremrangebyscore", args...))
+		db.addAofCmd("zremrangebyscore", args...)
 	}
 	if sortedSet.Len() == 0 {
 		db.Remove(key)
@@ -518,7 +517,7 @@ func execZRemRangeByRank(db *DB, args [][]byte) redis.Reply {
 	// assert: start in [0, size - 1], stop in [start, size]
 	removed := sortedSet.RemoveByRank(start, stop)
 	if removed > 0 {
-		db.addAof(utils.ToCmdLine3("zremrangebyrank", args...))
+		db.addAofCmd("zremrangebyrank", args...)
 	}
 	if sortedSet.Len() == 0 {
 		db.Remove(key)
@@ -547,7 +546,7 @@ func execZPopMin(db *DB, args [][]byte) redis.Reply {
 
 	removed := sortedSet.PopMin(count)
 	if len(removed) > 0 {
-		db.addAof(utils.ToCmdLine3("zpopmin", args...))
+		db.addAofCmd("zpopmin", args...)
 	}
 	if sortedSet.Len() == 0 {
 		db.Remove(key)
@@ -586,7 +585,7 @@ func execZRem(db *DB, args [][]byte) redis.Reply {
 		}
 	}
 	if deleted > 0 {
-		db.addAof(utils.ToCmdLine3("zrem", args...))
+		db.addAofCmd("zrem", args...)
 	}
 	if sortedSet.Len() == 0 {
 		db.Remove(key)
@@ -623,13 +622,13 @@ func execZIncrBy(db *DB, args [][]byte) redis.Reply {
 	element, exists := sortedSet.Get(field)
 	if !exists {
 		sortedSet.Add(field, delta)
-		db.addAof(utils.ToCmdLine3("zincrby", args...))
+		db.addAofCmd("zincrby", args...)
 		return protocol.MakeBulkReply(args[1])
 	}
 	score := element.Score + delta
 	sortedSet.Add(field, score)
 	bytes := []byte(strconv.FormatFloat(score, 'f', -1, 64))
-	db.addAof(utils.ToCmdLine3("zincrby", args...))
+	db.addAofCmd("zincrby", args...)
 	return protocol.MakeBulkReply(bytes)
 }
 
@@ -750,7 +749,7 @@ func execZRemRangeByLex(db *DB, args [][]byte) redis.Reply {
 
 	count := sortedSet.RemoveRange(min, max)
 	if count > 0 {
-		db.addAof(utils.ToCmdLine3("zremrangebylex", args...))
+		db.addAofCmd("zremrangebylex", args...)
 	}
 	if sortedSet.Len() == 0 {
 		db.Remove(key)

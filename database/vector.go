@@ -24,7 +24,6 @@ import (
 	"github.com/hdt3213/godis/datastruct/vectorset"
 	"github.com/hdt3213/godis/interface/database"
 	"github.com/hdt3213/godis/interface/redis"
-	"github.com/hdt3213/godis/lib/utils"
 	"github.com/hdt3213/godis/redis/protocol"
 )
 
@@ -138,7 +137,7 @@ func execVAdd(db *DB, args [][]byte) redis.Reply {
 	if createdKey {
 		db.PutEntity(key, &database.DataEntity{Data: set})
 	}
-	db.addAof(utils.ToCmdLine3("vadd", args...))
+	db.addAofCmd("vadd", args...)
 	if created {
 		return protocol.MakeIntReply(1)
 	}
@@ -212,7 +211,7 @@ func execVAddM(db *DB, args [][]byte) redis.Reply {
 	if createdKey {
 		db.PutEntity(key, &database.DataEntity{Data: set})
 	}
-	db.addAof(utils.ToCmdLine3("vaddm", args...))
+	db.addAofCmd("vaddm", args...)
 	return protocol.MakeIntReply(added)
 }
 
@@ -234,7 +233,7 @@ func execVRem(db *DB, args [][]byte) redis.Reply {
 		}
 	}
 	if removed > 0 {
-		db.addAof(utils.ToCmdLine3("vrem", args...))
+		db.addAofCmd("vrem", args...)
 		if set.Len() == 0 {
 			db.Remove(key)
 		}
