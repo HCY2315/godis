@@ -46,7 +46,8 @@ type peerStream interface {
 }
 
 type defaultClientFactory struct {
-	nodeConnections dict.Dict // map[string]*pool.Pool
+	nodeConnections dict.Dict // map[string]*pool.Pool（类型化 Reply，控制命令用）
+	rawConnections  dict.Dict // map[string]*pool.Pool（原始字节，代理转发用）
 }
 
 // connectionPoolConfig —— 节点间连接池配置。
@@ -67,6 +68,7 @@ func NewFactory() ConnectionFactory {
 		// 用非并发安全的 SimpleDict 会产生数据竞争、重复创建连接池，
 		// 进而泄漏大量 TCP 连接（压测中表现为连接数打满 maxclients）。
 		nodeConnections: dict.MakeConcurrent(1),
+		rawConnections:  dict.MakeConcurrent(1),
 	}
 }
 
@@ -206,6 +208,7 @@ func (factory *defaultClientFactory) NewStream(peerAddr string, cmdLine CmdLine)
 func newDefaultClientFactory() *defaultClientFactory {
 	return &defaultClientFactory{
 		nodeConnections: dict.MakeConcurrent(1),
+		rawConnections:  dict.MakeConcurrent(1),
 	}
 }
 

@@ -78,7 +78,7 @@ gnet 内部维护「每核一个 event-loop」，`OnTraffic` 里同步完成解�
 | < 2000 | Flat（并行分块） | 小集合全量点积更快，且结果精确 |
 | ≥ 2000 | HNSW | 避免 O(n·d)，且高并发下不会超卖 CPU |
 
-> 阈值取 2000 而不是按单查询延迟取 2 万：Flat 每次查询最多起 16 个 worker，
+> 阈值默认 2000（配置项 `vector-hnsw-threshold`），而不是按单查询延迟取 2 万：Flat 每次查询最多起 16 个 worker，
 > 50 并发时会放大成 800 个 goroutine。实测 5000 × 128 维：Flat ≈8k QPS，
 > HNSW ≈75k QPS。服务端是吞吐优先，所以尽早切 HNSW。
 
@@ -130,7 +130,11 @@ gnet 内部维护「每核一个 event-loop」，`OnTraffic` 里同步完成解�
 | TTL 清理 | `Persist` 先看 `ttlMap.Remove` 是否真的删掉，无 TTL 时不拼 taskKey |
 | 版本号 | `addVersionOne` 避免构造 `[]string` |
 
-效果：SET 1543→349 ns、GET 638→186 ns、ZADD 1128→393 ns；P32 SET 553k→2.30M QPS。
+效果：SET 1543→349 ns、GET 638→186 ns、ZADD 1128→384 ns；P32 SET 553k→2.30M QPS。
+
+ZSET 额外优化：跳表每层用值切片而不是 `[]*Level`、insert/remove 的 `update/rank`
+改栈数组（`maxLevel=16`）、dict 直接指向跳表节点内嵌的 `Element`。
+ZADD 分配 96B/6 次 → 32B/3 次，P32 1.38M → 1.93M。
 注意：`Server.flushDB` 替换 DB 时必须继承 `aofEnabled`，否则 AOF 会静默失效
 （该问题由 `TestAof` 捕获）。
 
@@ -156,7 +160,11 @@ Flat 的复杂度是 O(n·d)，所以更大的集合必须走 HNSW（`docs/ai-di
 | TTL 清理 | `Persist` 先看 `ttlMap.Remove` 是否真的删掉，无 TTL 时不拼 taskKey |
 | 版本号 | `addVersionOne` 避免构造 `[]string` |
 
-效果：SET 1543→349 ns、GET 638→186 ns、ZADD 1128→393 ns；P32 SET 553k→2.30M QPS。
+效果：SET 1543→349 ns、GET 638→186 ns、ZADD 1128→384 ns；P32 SET 553k→2.30M QPS。
+
+ZSET 额外优化：跳表每层用值切片而不是 `[]*Level`、insert/remove 的 `update/rank`
+改栈数组（`maxLevel=16`）、dict 直接指向跳表节点内嵌的 `Element`。
+ZADD 分配 96B/6 次 → 32B/3 次，P32 1.38M → 1.93M。
 注意：`Server.flushDB` 替换 DB 时必须继承 `aofEnabled`，否则 AOF 会静默失效
 （该问题由 `TestAof` 捕获）。
 

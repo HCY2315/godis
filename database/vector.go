@@ -21,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/hdt3213/godis/config"
 	"github.com/hdt3213/godis/datastruct/vectorset"
 	"github.com/hdt3213/godis/interface/database"
 	"github.com/hdt3213/godis/interface/redis"
@@ -120,7 +121,7 @@ func execVAdd(db *DB, args [][]byte) redis.Reply {
 	}
 	createdKey := false
 	if set == nil {
-		set = vectorset.New(len(vec))
+		set = vectorset.NewWithThreshold(len(vec), config.Properties.VectorHNSWThreshold)
 		createdKey = true
 	} else if set.Dim() != len(vec) {
 		return protocol.MakeErrReply(fmt.Sprintf(
@@ -188,7 +189,7 @@ func execVAddM(db *DB, args [][]byte) redis.Reply {
 	}
 	createdKey := false
 	if set == nil {
-		set = vectorset.New(dim)
+		set = vectorset.NewWithThreshold(dim, config.Properties.VectorHNSWThreshold)
 		createdKey = true
 	} else if set.Dim() != dim {
 		return protocol.MakeErrReply(fmt.Sprintf(

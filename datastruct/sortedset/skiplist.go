@@ -38,9 +38,11 @@ type Level struct {
 
 // node —— 跳表的内部节点。
 type node struct {
-	Element           // 内嵌成员与分值
-	backward *node    // 后退指针：底层(level0)是一条双向链表，支持从尾向前遍历
-	level    []*Level // 该节点在各层的向前索引；level[0] 是最底层，索引越高越“稀疏”
+	Element          // 内嵌成员与分值
+	backward *node   // 后退指针：底层(level0)是一条双向链表，支持从尾向前遍历
+	level    []Level // 该节点在各层的向前索引；level[0] 是最底层，索引越高越“稀疏”
+	// 用 []Level 而不是 []*Level：每层 Level 都是一个独立堆对象，
+	// 一个 4 层节点会多出 4 次分配；值切片只需一次连续分配。
 }
 
 // skiplist —— 跳表本体。
@@ -54,17 +56,13 @@ type skiplist struct {
 // makeNode 创建一个层数为 level 的新节点，并初始化它每层的 Level。
 // 层数是“这个节点在多少层里出现”，越高越稀有（由 randomLevel 决定）。
 func makeNode(level int16, score float64, member string) *node {
-	n := &node{
+	return &node{
 		Element: Element{
 			Score:  score,
 			Member: member,
 		},
-		level: make([]*Level, level),
+		level: make([]Level, level),
 	}
-	for i := range n.level {
-		n.level[i] = new(Level)
-	}
-	return n
 }
 
 // makeSkiplist 创建一个空跳表：
@@ -97,8 +95,9 @@ func randomLevel() int16 {
 //
 // 流程：① 自顶向下定位每层插入点 → ② 随机层数并“长高”跳表 → ③ 逐层接入并修正 span/backward → ④ 计数。
 func (skiplist *skiplist) insert(member string, score float64) *node {
-	update := make([]*node, maxLevel) // link new node with node in `update`
-	rank := make([]int64, maxLevel)
+	// maxLevel 是固定常量，用栈数组避免每次插入都分配两个切片。
+	var update [maxLevel]*node // link new node with node in `update`
+	var rank [maxLevel]int64
 
 	// ① 从最高层开始逐层“向右走到底、再向下一层”，定位每层最后一个比新值小的节点
 	node := skiplist.header
@@ -109,7 +108,7 @@ func (skiplist *skiplist) insert(member string, score float64) *node {
 			// 本层起点排名，承接上一层已跨过的数量
 			rank[i] = rank[i+1] // store rank that is crossed to reach the insert position
 		}
-		if node.level[i] != nil {
+		if i < int16(len(node.level)) && node.level[i].forward != nil {
 			// 本层尽量向前走：score 更小，或 score 相同但 member 更小
 			for node.level[i].forward != nil &&
 				(node.level[i].forward.Score < score ||
@@ -205,7 +204,7 @@ func (skiplist *skiplist) remove(member string, score float64) bool {
 	 * find backward node (of target) or last node of each level
 	 * their forward need to be updated
 	 */
-	update := make([]*node, maxLevel)
+	var update [maxLevel]*node
 	node := skiplist.header
 	for i := skiplist.level - 1; i >= 0; i-- {
 		for node.level[i].forward != nil &&
@@ -219,7 +218,7 @@ func (skiplist *skiplist) remove(member string, score float64) bool {
 	// 底层前驱的下一个才是候选，需精确匹配 (score, member)
 	node = node.level[0].forward
 	if node != nil && score == node.Score && node.Member == member {
-		skiplist.removeNode(node, update)
+		skiplist.removeNode(node, update[:])
 		// free x
 		return true
 	}
@@ -369,7 +368,7 @@ func (skiplist *skiplist) RemoveRange(min Border, max Border, limit int) (remove
 		next := node.level[0].forward
 		removedElement := node.Element
 		removed = append(removed, &removedElement)
-		skiplist.removeNode(node, update)
+		skiplist.removeNode(node, update[:])
 		if limit > 0 && len(removed) == limit {
 			break
 		}
@@ -406,7 +405,7 @@ func (skiplist *skiplist) RemoveRangeByRank(start int64, stop int64) (removed []
 		next := node.level[0].forward
 		removedElement := node.Element
 		removed = append(removed, &removedElement)
-		skiplist.removeNode(node, update)
+		skiplist.removeNode(node, update[:])
 		node = next
 		i++
 	}

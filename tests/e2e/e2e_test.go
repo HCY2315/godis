@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"os"
@@ -356,6 +357,11 @@ func isTransientClusterErr(err error) bool {
 
 func startCluster(t *testing.T, size int) []*node {
 	t.Helper()
+	return startClusterWithRedirect(t, size, "yes")
+}
+
+func startClusterWithRedirect(t *testing.T, size int, redirect string) []*node {
+	t.Helper()
 	type spec struct {
 		port, raftPort, metricsPort int
 		dir, conf                   string
@@ -383,10 +389,10 @@ appendonly yes
 cluster-enable yes
 raft-listen-address 127.0.0.1:%d
 raft-advertise-address 127.0.0.1:%d
-cluster-redirect yes
+cluster-redirect %s
 metrics-address 127.0.0.1:%d
 %s
-`, specs[i].port, specs[i].dir, specs[i].raftPort, specs[i].raftPort, specs[i].metricsPort, extra))
+`, specs[i].port, specs[i].dir, specs[i].raftPort, specs[i].raftPort, redirect, specs[i].metricsPort, extra))
 	}
 
 	nodes := make([]*node, 0, size)
@@ -1197,5 +1203,64 @@ func TestVectorConcurrent(t *testing.T) {
 	}
 	if len(info) != 8 || info[5] != "hnsw" || info[3] != strconv.Itoa(total+200) {
 		t.Fatalf("unexpected vinfo: %v", info)
+	}
+}
+
+// TestClusterProxy 验证 cluster-redirect=no 的代理模式：
+// 普通 redis.Client 只连一个入口，所有 key 都由服务端 Relay 转发。
+// 该用例专门覆盖原始字节转发通道：bulk/null/整数/数组/嵌套数组/错误回复。
+func TestClusterProxy(t *testing.T) {
+	nodes := startClusterWithRedirect(t, 3, "no")
+	cli := redis.NewClient(&redis.Options{Addr: nodes[0].addr, DialTimeout: 3 * time.Second})
+	defer cli.Close()
+	ctx := context.Background()
+
+	if err := cli.Set(ctx, "e2e:proxy:s", "v", 0).Err(); err != nil {
+		t.Fatalf("proxy set: %v", err)
+	}
+	if got, err := cli.Get(ctx, "e2e:proxy:s").Result(); err != nil || got != "v" {
+		t.Fatalf("proxy get: %q %v", got, err)
+	}
+	// null bulk
+	if _, err := cli.Get(ctx, "e2e:proxy:missing").Result(); err != redis.Nil {
+		t.Fatalf("proxy missing: %v", err)
+	}
+	// 整数
+	if n, err := cli.Incr(ctx, "e2e:proxy:n").Result(); err != nil || n != 1 {
+		t.Fatalf("proxy incr: %d %v", n, err)
+	}
+	// 数组 + 嵌套数组
+	if err := cli.RPush(ctx, "e2e:proxy:l", "a", "b", "c").Err(); err != nil {
+		t.Fatalf("proxy rpush: %v", err)
+	}
+	if vals, err := cli.LRange(ctx, "e2e:proxy:l", 0, -1).Result(); err != nil || strings.Join(vals, ",") != "a,b,c" {
+		t.Fatalf("proxy lrange: %v %v", vals, err)
+	}
+	if err := cli.GeoAdd(ctx, "e2e:proxy:geo", &redis.GeoLocation{Name: "p", Longitude: 116.397, Latitude: 39.908}).Err(); err != nil {
+		t.Fatalf("proxy geoadd: %v", err)
+	}
+	pos, err := cli.GeoPos(ctx, "e2e:proxy:geo", "p").Result()
+	if err != nil || len(pos) != 1 || pos[0] == nil || math.Abs(pos[0].Longitude-116.397) > 1e-2 {
+		t.Fatalf("proxy geopos: %v %v", pos, err)
+	}
+	// 错误回复透传
+	if err := cli.LPush(ctx, "e2e:proxy:s", "x").Err(); err == nil || !strings.Contains(err.Error(), "WRONGTYPE") {
+		t.Fatalf("proxy wrongtype: %v", err)
+	}
+	// 向量：VSEARCH 返回数组
+	if err := cli.Do(ctx, "VADD", "e2e:proxy:vec", "a", "1,0,0").Err(); err != nil {
+		t.Fatalf("proxy vadd: %v", err)
+	}
+	hits, err := cli.Do(ctx, "VSEARCH", "e2e:proxy:vec", "1,0,0", "KNN", "1").StringSlice()
+	if err != nil || len(hits) != 1 || hits[0] != "a" {
+		t.Fatalf("proxy vsearch: %v %v", hits, err)
+	}
+	// pipeline 走同一入口
+	pipe := cli.Pipeline()
+	for i := 0; i < 100; i++ {
+		pipe.Set(ctx, fmt.Sprintf("e2e:proxy:p:%d", i), i, 0)
+	}
+	if _, err := pipe.Exec(ctx); err != nil {
+		t.Fatalf("proxy pipeline: %v", err)
 	}
 }

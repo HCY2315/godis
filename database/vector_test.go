@@ -263,3 +263,22 @@ func TestVectorRDB(t *testing.T) {
 		t.Fatalf("rdb big set search: %q", hits)
 	}
 }
+
+// TestVectorThresholdConfig 验证 vector-hnsw-threshold 配置在命令路径生效。
+func TestVectorThresholdConfig(t *testing.T) {
+	old := config.Properties
+	defer func() { config.Properties = old }()
+	props := *old
+	props.VectorHNSWThreshold = 1000
+	config.Properties = &props
+
+	db := makeTestDB()
+	key := "vs:threshold"
+	for i := 0; i < 1200; i++ {
+		db.Exec(nil, utils.ToCmdLine("VADD", key, fmt.Sprintf("e%d", i), fmt.Sprintf("%d,0", i%7+1)))
+	}
+	info := mustMultiBulk(t, db.Exec(nil, utils.ToCmdLine("VINFO", key)))
+	if string(info[5]) != "hnsw" {
+		t.Fatalf("threshold config not applied: %q", info)
+	}
+}

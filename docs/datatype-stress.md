@@ -69,7 +69,7 @@ Godis vs Redis 7.4.12（同机、host 网络、无 AOF、value 100B）：
 | HGET | 241,781 | 66,414 | **2,326,034** | 717,632 |
 | SADD | 226,760 | 67,274 | **1,983,373** | 692,928 |
 | SISMEMBER | 235,979 | 72,465 | **2,465,750** | 703,068 |
-| ZADD | 216,929 | 73,024 | **1,376,627** | 651,206 |
+| ZADD | 297,083 | 73,024 | **1,928,946** | 651,206 |
 | ZSCORE | 252,806 | 99,520 | **2,442,770** | 719,833 |
 | SETBIT | 260,234 | 56,040 | **2,100,607** | 608,160 |
 | GETBIT | 278,866 | 76,275 | **2,327,685** | 825,262 |
@@ -120,16 +120,17 @@ Godis vs Redis 7.4.12（同机、host 网络、无 AOF、value 100B）：
 
 ## 5. 热路径优化（本轮压测后的第二轮）
 
-针对压测暴露的“单命令分配多、P32 写路径不如 Redis”问题，做了 5 处优化：
+针对压测暴露的“单命令分配多、P32 写路径不如 Redis”问题，做了 6 处优化：
 
 1. **单 key 锁快路径**：`RWLocks/RWUnLocks` 用栈数组去重 + 插入排序，
    替代 map/slice/sort；单 key 命令直接 `LockKey/UnlockKey`。
-2. **零分配命令查找**：命令名转小写用栈缓冲，`cmdTable[string(buf[:n])]`
+2. **HNSW 阈值配置化**：`vector-hnsw-threshold`（0=默认 2000）可在配置文件调整。
+3. **零分配命令查找**：命令名转小写用栈缓冲，`cmdTable[string(buf[:n])]`
    走编译器的免分配 map 查询；已知命令不再 `strings.ToLower` 分配。
-3. **跳过无用的 AOF 命令构造**：`aofEnabled=false` 时写命令不再构造
+4. **跳过无用的 AOF 命令构造**：`aofEnabled=false` 时写命令不再构造
    `utils.ToCmdLine3`，SET 每条省约 100B。
-4. **`Persist` 快路径**：没有 TTL 时不再拼 `expire:key` 并取消时间轮任务。
-5. **单 key 版本号**：`addVersionOne` 避免构造 `[]string`。
+5. **`Persist` 快路径**：没有 TTL 时不再拼 `expire:key` 并取消时间轮任务。
+6. **单 key 版本号**：`addVersionOne` 避免构造 `[]string`。
 
 单命令基准（`go test -bench BenchmarkExec...`，同机）：
 
@@ -137,9 +138,12 @@ Godis vs Redis 7.4.12（同机、host 网络、无 AOF、value 100B）：
 |---|---:|---:|---:|
 | SET | 1543 ns / 16 allocs | **349 ns / 4 allocs** | 4.4× |
 | GET | 638 ns / 14 allocs | **186 ns / 3 allocs** | 3.4× |
-| HSET | 876 ns / 15 allocs | **364 ns / 4 allocs** | 2.4× |
-| ZADD | 1128 ns / 17 allocs | **393 ns / 6 allocs** | 2.9× |
-| LPOP（空 key） | 701 ns / 11 allocs | **269 ns / 2 allocs** | 2.6× |
+| HSET | 876 ns / 15 allocs | **347 ns / 3 allocs** | 2.5× |
+| ZADD | 1128 ns / 17 allocs | **384 ns / 3 allocs** | 2.9× |
+| LPOP（空 key） | 701 ns / 11 allocs | **253 ns / 2 allocs** | 2.8× |
+
+补充：ZADD 进一步做了跳表栈数组、节点层切片合并、dict 共享节点内嵌 Element、
+单成员快路径；ZADD 分配从 96B/6 次降到 **32B/3 次**，P=32 从 1.38M 提到 **1.93M**。
 
 端到端 QPS 变化（P=32）：
 
@@ -148,7 +152,7 @@ Godis vs Redis 7.4.12（同机、host 网络、无 AOF、value 100B）：
 | SET | 553,142 | **2,304,464** |
 | GET | 1,490,751 | **2,781,775** |
 | HSET | 1,259,429 | **2,043,705** |
-| ZADD | 897,188 | **1,376,627** |
+| ZADD | 897,188 | **1,928,946** |
 | VSEARCH | 61,650 | **94,711** |
 
 ```bash

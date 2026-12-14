@@ -38,6 +38,12 @@ func (c *InMemClient) Send(args [][]byte) redis.Reply {
 	return c.cluster.Exec(fakeConn, args)
 }
 
+// SendRaw —— 内存测试实现：仍然执行本地命令，但按 raw 接口返回字节，
+// 保证 Relay 的 raw 分支在单测里也被覆盖。
+func (c *InMemClient) SendRaw(args [][]byte) ([]byte, error) {
+	return c.Send(args).ToBytes(), nil
+}
+
 type InMemStream struct {
 	conn    *connection.FakeConn
 	cluster *Cluster

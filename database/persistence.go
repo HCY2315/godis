@@ -49,7 +49,7 @@ func (server *Server) LoadRDB(dec *core.Decoder) error {
 			// Redis STRING：RDB 解码器给出 StringObject.Value（[]byte）
 			// godis 直接把字节串存入 DataEntity.Data（Redis 字符串是二进制安全的）
 			str := o.(*rdb.StringObject)
-			if vecSet, ok := vectorset.UnmarshalBinary(str.Value); ok {
+			if vecSet, ok := vectorset.UnmarshalBinaryWithThreshold(str.Value, config.Properties.VectorHNSWThreshold); ok {
 				// 向量集合被 RDB 编码成带 magic 前缀的 string，这里还原成真正的类型
 				entity = &database.DataEntity{Data: vecSet}
 			} else {

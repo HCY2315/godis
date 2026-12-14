@@ -50,36 +50,37 @@ func execZAdd(db *DB, args [][]byte) redis.Reply {
 	}
 	key := string(args[0])
 	size := (len(args) - 1) / 2
-	elements := make([]*SortedSet.Element, size)
+
+	// 先解析全部 score：任一非法都不写数据，保持 ZADD 的原子语义。
+	// 单成员是绝对主流，用栈数组避免 []Element/[]float64 分配。
+	var scoreBuf [8]float64
+	scores := scoreBuf[:0]
+	if size > len(scoreBuf) {
+		scores = make([]float64, 0, size)
+	}
 	for i := 0; i < size; i++ {
-		scoreValue := args[2*i+1]
-		member := string(args[2*i+2])
-		score, err := strconv.ParseFloat(string(scoreValue), 64)
+		score, err := strconv.ParseFloat(string(args[2*i+1]), 64)
 		if err != nil {
 			return protocol.MakeErrReply("ERR value is not a valid float")
 		}
-		elements[i] = &SortedSet.Element{
-			Member: member,
-			Score:  score,
-		}
+		scores = append(scores, score)
 	}
 
-	// get or init entity
 	sortedSet, _, errReply := db.getOrInitSortedSet(key)
 	if errReply != nil {
 		return errReply
 	}
 
-	i := 0
-	for _, e := range elements {
-		if sortedSet.Add(e.Member, e.Score) {
-			i++
+	added := 0
+	for i := 0; i < size; i++ {
+		// 直接交给 SortedSet 插入，省掉 []*Element 与每个成员的 Element 分配。
+		if sortedSet.Add(string(args[2*i+2]), scores[i]) {
+			added++
 		}
 	}
 
 	db.addAofCmd("zadd", args...)
-
-	return protocol.MakeIntReply(int64(i))
+	return protocol.MakeIntReply(int64(added))
 }
 
 func undoZAdd(db *DB, args [][]byte) []CmdLine {

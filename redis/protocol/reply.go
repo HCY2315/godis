@@ -122,6 +122,21 @@ func (r *MultiBulkReply) ToBytes() []byte {
 
 /* ---- Multi Raw Reply ---- */
 
+// RawReply —— 已经是完整 RESP 字节的回复。
+// 用途：集群代理转发时直接透传对端字节，避免「解析成对象再重新编码」。
+// 约定：Bytes 只读，调用方不能修改。
+type RawReply struct {
+	Bytes []byte
+}
+
+func MakeRawReply(bytes []byte) *RawReply {
+	return &RawReply{Bytes: bytes}
+}
+
+func (r *RawReply) ToBytes() []byte {
+	return r.Bytes
+}
+
 // MultiRawReply —— 命名含义：多“原始”回复，数组元素本身就是完整的 Reply（可嵌套）。
 // 用途：元素类型不统一的复杂结构，例如 GEOPOS 返回 [经度,纬度] 的嵌套数组。
 type MultiRawReply struct {
@@ -180,7 +195,21 @@ type IntReply struct {
 }
 
 // MakeIntReply creates int protocol
+// smallIntReplies 缓存 0..127 的整数回复。
+// 整数回复是不可变值，命令只读不写；ZADD/SADD/HDEL 等高频命令的
+// 返回值集中在 0/1，缓存可以把每条命令的一次 &IntReply 分配也省掉。
+var smallIntReplies [128]*IntReply
+
+func init() {
+	for i := range smallIntReplies {
+		smallIntReplies[i] = &IntReply{Code: int64(i)}
+	}
+}
+
 func MakeIntReply(code int64) *IntReply {
+	if code >= 0 && code < int64(len(smallIntReplies)) {
+		return smallIntReplies[code]
+	}
 	return &IntReply{
 		Code: code,
 	}

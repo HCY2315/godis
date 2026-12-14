@@ -354,7 +354,7 @@ HNSW 参数：M=16、Mmax0=32、efConstruction=32、efSearch=96（可通过 `VSE
 | SET | 254,259 | 66,966 | 2,304,464 | 565,361 |
 | GET | 247,563 | 70,036 | 2,781,775 | 669,993 |
 | HSET | 249,259 | 97,931 | 2,043,705 | 566,505 |
-| ZADD | 216,929 | 73,024 | 1,376,627 | 651,206 |
+| ZADD | 297,083 | 73,024 | 1,928,946 | 651,206 |
 | VSEARCH | 90,475 | n/a | 94,711 | n/a |
 
 压力测试还发现并修复了 7 个类型边界 bug（LTRIM/SPOP/ZREM 等空 key 泄漏、
@@ -372,8 +372,11 @@ AOF 关闭时跳过命令构造、Persist 快路径、单 key 版本号）。单
 | SET | 1543 ns / 16 allocs | **349 ns / 4 allocs** | 4.4× |
 | GET | 638 ns / 14 allocs | **186 ns / 3 allocs** | 3.4× |
 | HSET | 876 ns / 15 allocs | **364 ns / 4 allocs** | 2.4× |
-| ZADD | 1128 ns / 17 allocs | **393 ns / 6 allocs** | 2.9× |
-| LPOP（空 key） | 701 ns / 11 allocs | **269 ns / 2 allocs** | 2.6× |
+| ZADD | 1128 ns / 17 allocs | **384 ns / 3 allocs** | 2.9× |
+| LPOP（空 key） | 701 ns / 11 allocs | **253 ns / 2 allocs** | 2.8× |
 
 端到端 P=32：SET 553k → **2.30M**、GET 1.49M → **2.78M**、HSET 1.26M → **2.04M**、
-ZADD 897k → **1.38M**、VSEARCH 62k → **95k**。
+ZADD 897k → **1.93M**、VSEARCH 62k → **95k**。
+
+ZADD 额外优化：跳表 insert/remove 用栈数组、节点层改 `[]Level` 值切片、
+dict 与 skiplist 共享同一个内嵌 `Element`、单成员快路径；分配 96B/6 次 → **32B/3 次**。

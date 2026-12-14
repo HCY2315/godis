@@ -9,6 +9,7 @@ func TestParse(t *testing.T) {
 	src := "bind 0.0.0.0\n" +
 		"port 6399\n" +
 		"appendonly yes\n" +
+		"vector-hnsw-threshold 4096\n" +
 		"peers a,b"
 	p := parse(strings.NewReader(src))
 	if p == nil {
@@ -23,5 +24,8 @@ func TestParse(t *testing.T) {
 	}
 	if !p.AppendOnly {
 		t.Error("bool parse failed")
+	}
+	if p.VectorHNSWThreshold != 4096 {
+		t.Errorf("vector-hnsw-threshold parse failed: %d", p.VectorHNSWThreshold)
 	}
 }

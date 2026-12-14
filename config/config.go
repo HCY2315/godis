@@ -73,6 +73,14 @@ type ServerProperties struct {
 	SlowLogSlowerThan int64 `cfg:"slowlog-log-slower-than"` // 超过多少微秒记为慢命令
 	SlowLogMaxLen     int   `cfg:"slowlog-max-len"`         // 慢日志最多保留多少条
 
+	// DisableRawRelay —— 关闭代理模式的原始字节转发（回退到类型化 client）。
+	// 默认 false；遇到极少数需要 Reply 具体类型的场景可打开作为回滚开关。
+	DisableRawRelay bool `cfg:"cluster-disable-raw-relay"`
+
+	// VectorHNSWThreshold —— 向量集合从 Flat 切换到 HNSW 的元素数阈值。
+	// 0 表示使用默认值 2000。高并发服务建议保持较小值；离线单查询场景可调大。
+	VectorHNSWThreshold int `cfg:"vector-hnsw-threshold"`
+
 	// —— 集群 ——
 	ClusterEnable     bool   `cfg:"cluster-enable"`      // 是否以集群模式启动
 	ClusterAsSeed     bool   `cfg:"cluster-as-seed"`     // 是否作为种子节点加入集群

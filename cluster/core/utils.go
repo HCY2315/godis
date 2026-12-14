@@ -9,6 +9,7 @@ import (
 	"errors"
 	"net"
 
+	"github.com/hdt3213/godis/config"
 	"github.com/hdt3213/godis/interface/redis"
 	"github.com/hdt3213/godis/lib/utils"
 	"github.com/hdt3213/godis/redis/connection"
@@ -33,6 +34,20 @@ func (cluster *Cluster) Relay(peerId string, c redis.Connection, cmdLine [][]byt
 		return cluster.Exec(c, cmdLine)
 	}
 	// peerId is peer.Addr
+	if !config.Properties.DisableRawRelay {
+		if factory, ok := cluster.connections.(rawConnectionFactory); ok {
+			cli, err := factory.BorrowRawPeerClient(peerId)
+			if err != nil {
+				return protocol.MakeErrReply(err.Error())
+			}
+			defer func() { _ = factory.ReturnRawPeerClient(cli) }()
+			raw, err := cli.SendRaw(cmdLine)
+			if err != nil {
+				return protocol.MakeErrReply(err.Error())
+			}
+			return protocol.MakeRawReply(raw)
+		}
+	}
 	cli, err := cluster.connections.BorrowPeerClient(peerId)
 	if err != nil {
 		return protocol.MakeErrReply(err.Error())

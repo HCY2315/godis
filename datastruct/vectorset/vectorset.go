@@ -546,6 +546,12 @@ func (s *Set) MarshalBinary() []byte {
 // UnmarshalBinary —— 尝试把 RDB string 还原成向量集合。
 // ok=false 时调用方应把它当普通字符串处理，不能误判普通业务数据。
 func UnmarshalBinary(data []byte) (set *Set, ok bool) {
+	return UnmarshalBinaryWithThreshold(data, 0)
+}
+
+// UnmarshalBinaryWithThreshold —— 与 UnmarshalBinary 相同，可指定 Flat/HNSW 阈值。
+// 配置项 vector-hnsw-threshold 通过它生效；0 表示默认值。
+func UnmarshalBinaryWithThreshold(data []byte, threshold int) (set *Set, ok bool) {
 	if len(data) <= len(rdbMagic) || string(data[:len(rdbMagic)]) != string(rdbMagic) {
 		return nil, false
 	}
@@ -556,7 +562,7 @@ func UnmarshalBinary(data []byte) (set *Set, ok bool) {
 	if w.Dim <= 0 {
 		return nil, false
 	}
-	set = New(w.Dim)
+	set = NewWithThreshold(w.Dim, threshold)
 	for _, item := range w.Items {
 		if _, err := set.Add(item.Element, item.Vector, item.Meta); err != nil {
 			return nil, false

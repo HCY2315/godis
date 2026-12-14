@@ -34,20 +34,19 @@ func Make() *SortedSet {
 //   - member 不存在：dict 记录 + 跳表插入。
 func (sortedSet *SortedSet) Add(member string, score float64) bool {
 	element, ok := sortedSet.dict[member]
-	sortedSet.dict[member] = &Element{
-		Member: member,
-		Score:  score,
-	}
-	if ok {
-		if score != element.Score {
-			// 分值变了：跳表里的位置也变了，删旧插新
-			sortedSet.skiplist.remove(member, element.Score)
-			sortedSet.skiplist.insert(member, score)
-		}
+	if ok && score == element.Score {
+		// 最常见的重复写：分值和成员都没变，不需要任何修改或分配。
 		return false
 	}
-	sortedSet.skiplist.insert(member, score)
-	return true
+	if ok {
+		// 分值变了：跳表里的位置也变了，删旧插新。
+		sortedSet.skiplist.remove(member, element.Score)
+	}
+	n := sortedSet.skiplist.insert(member, score)
+	// dict 直接指向跳表节点内嵌的 Element，省掉一份独立 Element 分配，
+	// 也保证 dict 与 skiplist 的成员/分值永远同步（同一块内存）。
+	sortedSet.dict[member] = &n.Element
+	return !ok
 }
 
 // Len 返回成员个数。
