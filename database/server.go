@@ -412,6 +412,7 @@ func (server *Server) loadDB(dbIndex int, newDB *DB) redis.Reply {
 	oldDB := server.mustSelectDB(dbIndex)
 	newDB.index = dbIndex
 	newDB.addAof = oldDB.addAof // inherit oldDB
+	newDB.aofEnabled = oldDB.aofEnabled
 	server.dbSet[dbIndex].Store(newDB)
 	return &protocol.OkReply{}
 }
