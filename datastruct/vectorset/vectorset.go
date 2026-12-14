@@ -41,8 +41,13 @@ const (
 	maxSearchWorkers = 16
 	// defaultHNSWThreshold —— 元素数达到该值后改用 HNSW 检索。
 	// 图从第一个元素起就在增量维护，越过阈值时不会产生构图停顿。
-	// 10 万规模实测：2 万以下 Flat 并行更快，2 万以上 HNSW 明显占优。
-	defaultHNSWThreshold = 20000
+	//
+	// 阈值为什么是 2000：
+	//   - 单条查询在 1 万以内 Flat 并行更快；
+	//   - 但 Flat 每次查询会起最多 16 个 worker，高并发下会严重超卖 CPU。
+	//     实测 50 并发、5000 × 128 维：Flat 只有 ~8k QPS，HNSW ~75k QPS。
+	//   服务端是吞吐优先，所以尽早切 HNSW。
+	defaultHNSWThreshold = 2000
 )
 
 // Entry —— 一个向量元素。Vector 与 Meta 在写入时拷贝，调用方可以复用入参。

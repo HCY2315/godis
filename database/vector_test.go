@@ -249,10 +249,10 @@ func TestVectorRDB(t *testing.T) {
 	if len(args) != 1 || string(args[0]) != "b" {
 		t.Fatalf("rdb lost meta: %q", args)
 	}
-	// 大集合：2100 条仍低于 2 万的 HNSW 阈值，加载后应保持 Flat；
+	// 大集合：2100 条超过 2000 阈值，加载后应重建为 HNSW；
 	// 关键是类型必须是 vectorset（而不是被当成普通 string），且检索可用。
 	info := mustMultiBulk(t, readDB.Exec(conn, utils.ToCmdLine("VINFO", "vs:rdb:big")))
-	if string(info[5]) != "flat" || string(info[3]) != "2100" {
+	if string(info[5]) != "hnsw" || string(info[3]) != "2100" {
 		t.Fatalf("rdb big set info: %q", info)
 	}
 	if got := string(readDB.Exec(conn, utils.ToCmdLine("TYPE", "vs:rdb:big")).ToBytes()); got != "+vectorset\r\n" {
