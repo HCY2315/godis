@@ -9,12 +9,40 @@
  */
 package database
 
-import "github.com/hdt3213/godis/lib/utils"
+import (
+	"sync"
+)
+
+// aofNames —— 命令名 -> 只读 []byte 缓存。
+// 命令名是固定的几十个小写标识符；缓存后每条写命令不再分配一份 []byte(name)。
+var (
+	aofNamesOnce sync.Once
+	aofNames     map[string][]byte
+)
+
+func aofNameBytes(name string) []byte {
+	aofNamesOnce.Do(func() {
+		aofNames = make(map[string][]byte, len(cmdTable))
+		for n := range cmdTable {
+			aofNames[n] = []byte(n)
+		}
+	})
+	if b, ok := aofNames[name]; ok {
+		return b
+	}
+	// 理论上所有 addAofCmd 的名字都已注册；保留兜底，避免空名。
+	b := []byte(name)
+	aofNames[name] = b
+	return b
+}
 
 // addAofCmd —— 只在启用 AOF/复制时构造命令并追加。
 func (db *DB) addAofCmd(name string, args ...[]byte) {
 	if !db.aofEnabled {
 		return
 	}
-	db.addAof(utils.ToCmdLine3(name, args...))
+	line := make([][]byte, len(args)+1)
+	line[0] = aofNameBytes(name)
+	copy(line[1:], args)
+	db.addAof(line)
 }

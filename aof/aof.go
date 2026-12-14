@@ -65,6 +65,27 @@ type payload struct {
 	wg      *sync.WaitGroup
 }
 
+// payloadPool —— 复用 payload 对象。payload 只在写盘 goroutine 内部使用：
+// listeners 收到的是 CmdLine（persister.buffer），不会持有 payload 本身。
+var payloadPool = sync.Pool{
+	New: func() interface{} { return &payload{} },
+}
+
+func acquirePayload(cmdLine CmdLine, dbIndex int) *payload {
+	p := payloadPool.Get().(*payload)
+	p.cmdLine = cmdLine
+	p.dbIndex = dbIndex
+	p.wg = nil
+	return p
+}
+
+func releasePayload(p *payload) {
+	p.cmdLine = nil
+	p.dbIndex = 0
+	p.wg = nil
+	payloadPool.Put(p)
+}
+
 // Listener will be called-back after receiving a aof payload
 // with a listener we can forward the updates to slave nodes etc.
 type Listener interface {
@@ -177,19 +198,14 @@ func (persister *Persister) SaveCmdLine(dbIndex int, cmdLine CmdLine) {
 	}
 
 	if persister.aofFsync == FsyncAlways {
-		p := &payload{
-			cmdLine: cmdLine,
-			dbIndex: dbIndex,
-		}
+		p := acquirePayload(cmdLine, dbIndex)
 		persister.writeBatch([]*payload{p}) // 同步写
+		releasePayload(p)
 		return
 	}
 
 	// 异步：交给 listenCmd goroutine 串行写
-	persister.aofChan <- &payload{
-		cmdLine: cmdLine,
-		dbIndex: dbIndex,
-	}
+	persister.aofChan <- acquirePayload(cmdLine, dbIndex)
 
 }
 
@@ -223,6 +239,9 @@ func (persister *Persister) listenCmd() {
 			}
 		}
 		persister.writeBatch(batch)
+		for _, p := range batch {
+			releasePayload(p)
+		}
 	}
 	persister.aofFinished <- struct{}{}
 }
