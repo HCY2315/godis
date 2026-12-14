@@ -13,6 +13,7 @@ import (
 	"sync"
 
 	"github.com/hdt3213/godis/aof"
+	"github.com/hdt3213/godis/redis/protocol"
 )
 
 // aofNames —— 命令名 -> 只读 []byte 缓存。
@@ -55,5 +56,9 @@ func (db *DB) addAofCmd(name string, args ...[]byte) {
 	line := *buf
 	line[0] = aofNameBytes(name)
 	copy(line[1:], args)
-	db.addAofOwned(line, buf)
+	// 在命令协程预编码 RESP：写盘协程只做 append/write，避免单核编码瓶颈。
+	encBuf := aof.AcquireEncBuf()
+	encoded := protocol.AppendMultiBulk((*encBuf)[:0], line)
+	*encBuf = encoded
+	db.addAofOwned(line, buf, encoded, encBuf)
 }
