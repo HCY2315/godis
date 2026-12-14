@@ -34,7 +34,7 @@ func (cluster *Cluster) Relay(peerId string, c redis.Connection, cmdLine [][]byt
 		return cluster.Exec(c, cmdLine)
 	}
 	// peerId is peer.Addr
-	if !config.Properties.DisableRawRelay {
+	if config.Properties == nil || !config.Properties.DisableRawRelay {
 		if factory, ok := cluster.connections.(rawConnectionFactory); ok {
 			cli, err := factory.BorrowRawPeerClient(peerId)
 			if err != nil {

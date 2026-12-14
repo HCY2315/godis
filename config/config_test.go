@@ -10,6 +10,7 @@ func TestParse(t *testing.T) {
 		"port 6399\n" +
 		"appendonly yes\n" +
 		"vector-hnsw-threshold 4096\n" +
+		"cluster-disable-raw-relay yes\n" +
 		"peers a,b"
 	p := parse(strings.NewReader(src))
 	if p == nil {
@@ -27,5 +28,8 @@ func TestParse(t *testing.T) {
 	}
 	if p.VectorHNSWThreshold != 4096 {
 		t.Errorf("vector-hnsw-threshold parse failed: %d", p.VectorHNSWThreshold)
+	}
+	if !p.DisableRawRelay {
+		t.Error("cluster-disable-raw-relay parse failed")
 	}
 }

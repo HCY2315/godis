@@ -138,6 +138,27 @@ ZADD 分配 96B/6 次 → 32B/3 次，P32 1.38M → 1.93M。
 注意：`Server.flushDB` 替换 DB 时必须继承 `aofEnabled`，否则 AOF 会静默失效
 （该问题由 `TestAof` 捕获）。
 
+### 2.6 代理转发：原始字节透传
+
+`cluster-redirect no` 时，非本节点 key 通过 `Relay` 转发。旧实现走 `redis/client`：
+
+```
+命令 -> channel -> 写协程 -> socket -> 读协程 -> parser 解析成 Reply -> 外层再编码
+```
+
+代理模式多出「解析 + 构造 Reply 对象 + 再编码」，P32 只有约 346k QPS。
+
+现在改为 raw 连接池（`cluster/core/raw_connection.go`）：
+
+- 每个对端一个 `pool.Pool`，借出的 `rawClient` 独占连接；
+- `SendRaw` 编码命令后读取**完整 RESP 字节**，只识别协议边界，不建对象；
+- 返回 `protocol.RawReply`，外层直接写客户端；
+- 连接出错立即关闭，归还时 `Discard`，下次重建；
+- 控制类命令（Raft/迁移/复制）仍走类型化 client，TCC 只依赖 `IsErrorReply`，兼容。
+
+实测：代理 SET P32 345k → **1.33M**，与直连 1.28–1.33M 持平；P1 141k → 255k。
+回滚开关：`cluster-disable-raw-relay yes`。
+
 ---|---:|
 | 1 万 × 128 维 | ~0.56 ms |
 | 1 万 × 768 维 | ~1.7 ms |
@@ -167,6 +188,27 @@ ZSET 额外优化：跳表每层用值切片而不是 `[]*Level`、insert/remove
 ZADD 分配 96B/6 次 → 32B/3 次，P32 1.38M → 1.93M。
 注意：`Server.flushDB` 替换 DB 时必须继承 `aofEnabled`，否则 AOF 会静默失效
 （该问题由 `TestAof` 捕获）。
+
+### 2.6 代理转发：原始字节透传
+
+`cluster-redirect no` 时，非本节点 key 通过 `Relay` 转发。旧实现走 `redis/client`：
+
+```
+命令 -> channel -> 写协程 -> socket -> 读协程 -> parser 解析成 Reply -> 外层再编码
+```
+
+代理模式多出「解析 + 构造 Reply 对象 + 再编码」，P32 只有约 346k QPS。
+
+现在改为 raw 连接池（`cluster/core/raw_connection.go`）：
+
+- 每个对端一个 `pool.Pool`，借出的 `rawClient` 独占连接；
+- `SendRaw` 编码命令后读取**完整 RESP 字节**，只识别协议边界，不建对象；
+- 返回 `protocol.RawReply`，外层直接写客户端；
+- 连接出错立即关闭，归还时 `Discard`，下次重建；
+- 控制类命令（Raft/迁移/复制）仍走类型化 client，TCC 只依赖 `IsErrorReply`，兼容。
+
+实测：代理 SET P32 345k → **1.33M**，与直连 1.28–1.33M 持平；P1 141k → 255k。
+回滚开关：`cluster-disable-raw-relay yes`。
 
 ---
 
