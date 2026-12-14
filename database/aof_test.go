@@ -285,3 +285,22 @@ func TestRewriteAOF2(t *testing.T) {
 	}
 	aofReadDB.Close()
 }
+
+// TestLoadDBInheritsAof 验证 FLUSHDB/替换 DB 后 AOF 回调与池化路径不丢。
+func TestLoadDBInheritsAof(t *testing.T) {
+	old := config.Properties
+	defer func() { config.Properties = old }()
+	config.Properties = &config.ServerProperties{
+		Databases:      1,
+		AppendOnly:     true,
+		AppendFilename: path.Join(t.TempDir(), "a.aof"),
+		AppendFsync:    aof.FsyncEverySec,
+	}
+	s := NewStandaloneServer()
+	defer s.Close()
+	s.loadDB(0, makeDB())
+	db := s.dbSet[0].Load().(*DB)
+	if !db.aofEnabled || db.addAof == nil || db.addAofOwned == nil {
+		t.Fatalf("new db lost aof binding: enabled=%v addAof=%v owned=%v", db.aofEnabled, db.addAof != nil, db.addAofOwned != nil)
+	}
+}

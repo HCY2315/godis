@@ -135,8 +135,9 @@ gnet 内部维护「每核一个 event-loop」，`OnTraffic` 里同步完成解�
 ZSET 额外优化：跳表每层用值切片而不是 `[]*Level`、insert/remove 的 `update/rank`
 改栈数组（`maxLevel=16`）、dict 直接指向跳表节点内嵌的 `Element`。
 ZADD 分配 96B/6 次 → 32B/3 次，P32 1.38M → 1.93M。
-注意：`Server.flushDB` 替换 DB 时必须继承 `aofEnabled`，否则 AOF 会静默失效
-（该问题由 `TestAof` 捕获）。
+注意：`Server.flushDB` 替换 DB 时必须继承 `aofEnabled`、`addAof` 和
+`addAofOwned`，否则 AOF 会静默失效或退化成非池化路径
+（`aofEnabled` 漏继承的问题由 `TestAof` 捕获）。
 
 ### 2.6 代理转发：原始字节透传
 
@@ -199,8 +200,9 @@ Flat 的复杂度是 O(n·d)，所以更大的集合必须走 HNSW（`docs/ai-di
 ZSET 额外优化：跳表每层用值切片而不是 `[]*Level`、insert/remove 的 `update/rank`
 改栈数组（`maxLevel=16`）、dict 直接指向跳表节点内嵌的 `Element`。
 ZADD 分配 96B/6 次 → 32B/3 次，P32 1.38M → 1.93M。
-注意：`Server.flushDB` 替换 DB 时必须继承 `aofEnabled`，否则 AOF 会静默失效
-（该问题由 `TestAof` 捕获）。
+注意：`Server.flushDB` 替换 DB 时必须继承 `aofEnabled`、`addAof` 和
+`addAofOwned`，否则 AOF 会静默失效或退化成非池化路径
+（`aofEnabled` 漏继承的问题由 `TestAof` 捕获）。
 
 ### 2.6 代理转发：原始字节透传
 
