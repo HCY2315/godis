@@ -1,9 +1,11 @@
 package database
 
 import (
+	"path/filepath"
 	"strconv"
 	"testing"
 
+	"github.com/hdt3213/godis/config"
 	"github.com/hdt3213/godis/lib/utils"
 )
 
@@ -71,4 +73,26 @@ func BenchmarkExecVectorSearch(b *testing.B) {
 	// 不在这里建大集合；向量搜索基准见 datastruct/vectorset。
 	_ = strconv.Itoa
 	b.Skip("vector search benchmark lives in datastruct/vectorset")
+}
+
+func BenchmarkExecSetAOF(b *testing.B) {
+	old := config.Properties
+	defer func() { config.Properties = old }()
+	dir := b.TempDir()
+	config.Properties = &config.ServerProperties{
+		Databases:      1,
+		AppendOnly:     true,
+		AppendFilename: filepath.Join(dir, "a.aof"),
+		AppendFsync:    "everysec",
+	}
+	s := NewStandaloneServer()
+	db := s.dbSet[0].Load().(*DB)
+	cmd := utils.ToCmdLine("SET", "bench:aof", "value")
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		db.Exec(nil, cmd)
+	}
+	b.StopTimer()
+	s.Close()
 }
