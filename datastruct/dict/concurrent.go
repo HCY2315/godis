@@ -464,6 +464,53 @@ func (dict *ConcurrentDict) toLockIndices(keys []string, reverse bool) []uint32 
 	return indices
 }
 
+// spreadBytes —— 与 spread 相同，但直接对 []byte 做 FNV，避免为加锁构造 string。
+func (dict *ConcurrentDict) spreadBytes(key []byte) uint32 {
+	if dict == nil {
+		panic("dict is nil")
+	}
+	if len(dict.table) == 1 {
+		return 0
+	}
+	hashCode := fnv32Bytes(key)
+	tableSize := uint32(len(dict.table))
+	if tableSize&(tableSize-1) == 0 {
+		return hashCode & (tableSize - 1)
+	}
+	return hashCode % tableSize
+}
+
+func fnv32Bytes(key []byte) uint32 {
+	hash := uint32(2166136261)
+	const prime32 = uint32(16777619)
+	for _, b := range key {
+		hash *= prime32
+		hash ^= uint32(b)
+	}
+	return hash
+}
+
+// LockKeyBytes —— 读路径专用：直接按字节加锁，不构造 key string。
+func (dict *ConcurrentDict) LockKeyBytes(key []byte, write bool) {
+	index := dict.spreadBytes(key)
+	mu := &dict.table[index].mutex
+	if write {
+		mu.Lock()
+	} else {
+		mu.RLock()
+	}
+}
+
+func (dict *ConcurrentDict) UnlockKeyBytes(key []byte, write bool) {
+	index := dict.spreadBytes(key)
+	mu := &dict.table[index].mutex
+	if write {
+		mu.Unlock()
+	} else {
+		mu.RUnlock()
+	}
+}
+
 // LockKey —— 单 key 加锁快路径，避免构造切片/去重/排序。
 func (dict *ConcurrentDict) LockKey(key string, write bool) {
 	index := dict.spread(key)

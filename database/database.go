@@ -169,14 +169,16 @@ func (db *DB) execNormalCommand(cmdLine [][]byte) redis.Reply {
 	// 单 key 快路径：绝大多数命令只需要锁第一个参数对应的 key。
 	// 省掉 prepare 返回的 []string、去重和排序，同时避免一次切片分配。
 	if cmd.keyMode != 0 {
-		key := string(cmdLine[1])
 		if cmd.keyMode == 1 {
+			key := string(cmdLine[1])
 			db.addVersionOne(key)
 			db.data.LockKey(key, true)
 			defer db.data.UnlockKey(key, true)
 		} else {
-			db.data.LockKey(key, false)
-			defer db.data.UnlockKey(key, false)
+			// 读命令的 key 只用于加锁，不需要存进任何 map：
+			// 直接按 []byte 计算分片并加锁，省掉 key string 分配。
+			db.data.LockKeyBytes(cmdLine[1], false)
+			defer db.data.UnlockKeyBytes(cmdLine[1], false)
 		}
 		return cmd.executor(db, cmdLine[1:])
 	}
