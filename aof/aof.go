@@ -66,6 +66,7 @@ const (
 type payload struct {
 	cmdLine CmdLine
 	dbIndex int
+	release func() // 可选：写盘 + 通知 listeners 后归还命令切片
 }
 
 // Listener will be called-back after receiving a aof payload
@@ -174,19 +175,30 @@ func (persister *Persister) RemoveListener(listener Listener) {
 // SaveCmdLine —— 用途：把一条命令交给 AOF 处理。
 // always 策略：直接同步写（调用方阻塞）；其它策略：投进 channel 由后台 goroutine 写。
 func (persister *Persister) SaveCmdLine(dbIndex int, cmdLine CmdLine) {
+	persister.SaveCmdLineWithRelease(dbIndex, cmdLine, nil)
+}
+
+// SaveCmdLineWithRelease —— 与 SaveCmdLine 相同，但在命令落盘且 listeners
+// 处理完后调用 release，用于归还池化的 CmdLine 切片。
+func (persister *Persister) SaveCmdLineWithRelease(dbIndex int, cmdLine CmdLine, release func()) {
 	// 加载 AOF 期间 aofChan 被临时置 nil，避免加载的命令又写回文件
 	if persister.aofChan == nil {
+		if release != nil {
+			release()
+		}
 		return
 	}
 
 	if persister.aofFsync == FsyncAlways {
-		persister.writeBatch([]payload{{cmdLine: cmdLine, dbIndex: dbIndex}}) // 同步写
+		persister.writeBatch([]payload{{cmdLine: cmdLine, dbIndex: dbIndex, release: release}})
+		if release != nil {
+			release()
+		}
 		return
 	}
 
 	// 异步：交给 listenCmd goroutine 串行写
-	persister.aofChan <- payload{cmdLine: cmdLine, dbIndex: dbIndex}
-
+	persister.aofChan <- payload{cmdLine: cmdLine, dbIndex: dbIndex, release: release}
 }
 
 // aofBatchSize 是单次 AOF 写入最多合并的命令数。
@@ -219,6 +231,12 @@ func (persister *Persister) listenCmd() {
 			}
 		}
 		persister.writeBatch(batch)
+		for i := range batch {
+			if batch[i].release != nil {
+				batch[i].release()
+				batch[i].release = nil
+			}
+		}
 	}
 	persister.aofFinished <- struct{}{}
 }
