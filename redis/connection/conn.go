@@ -168,6 +168,15 @@ func (c *Connection) Flush() error {
 	return c.writer.Flush()
 }
 
+// SetWriteDeadline 设置底层连接的写超时。
+// 复制发送路径用它避免慢副本/失联副本把发送协程永久阻塞。
+func (c *Connection) SetWriteDeadline(t time.Time) error {
+	if c.conn == nil {
+		return nil
+	}
+	return c.conn.SetWriteDeadline(t)
+}
+
 func (c *Connection) Name() string {
 	if c.conn != nil {
 		return c.conn.RemoteAddr().String()

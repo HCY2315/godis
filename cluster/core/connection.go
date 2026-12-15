@@ -138,6 +138,11 @@ func (factory *defaultClientFactory) BorrowPeerClient(peerAddr string) (peerClie
 
 func (cluster *Cluster) BorrowLeaderClient() (peerClient, error) {
 	leaderAddr := cluster.raftNode.GetLeaderRedisAddress()
+	if leaderAddr == "" {
+		// 没有 leader 时 peerAddr 为空，net.Dial 会返回 "missing address"，
+		// 这个错误会一路冒到客户端，掩盖真正原因（选举中）。这里给出明确错误。
+		return nil, errors.New("raft leader unknown")
+	}
 	return cluster.connections.BorrowPeerClient(leaderAddr)
 }
 

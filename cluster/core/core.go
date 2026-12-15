@@ -148,36 +148,39 @@ func NewCluster(cfg *Config) (*Cluster, error) {
 				return nil, err
 			}
 		} else {
-			// join cluster
-			conn, err := connections.BorrowPeerClient(cfg.JoinAddress)
-			if err != nil {
-				return nil, err
-			}
-			defer connections.ReturnPeerClient(conn)
-			joinCmdLine := utils.ToCmdLine(joinClusterCommand, cfg.RedisAdvertiseAddr, cfg.RaftAdvertiseAddr)
-			if cfg.Master != "" {
-				joinCmdLine = append(joinCmdLine, []byte(cfg.Master))
-			}
-			logger.Infof("send join cluster request to %s", cfg.JoinAddress)
-			result := conn.Send(joinCmdLine)
-			if err := protocol.Try2ErrorReply(result); err != nil {
-				return nil, err
-			}
-			// 关键：以副本身份加入时，raft 元数据里只记录了「谁是它的主」，
-			// 但本地不会自动开始复制。必须在这里真正执行一次 slaveof，
-			// 否则该节点会一直空转、replOffset 永远是 0（故障转移时也就无从比较数据新鲜度）。
-			if cfg.Master != "" {
-				if err := cluster.SlaveOf(cfg.Master); err != nil {
-					return nil, err
+			// 加入集群必须带重试：K8s 里多个 Pod 会同时启动，seed 可能还没选出 leader，
+			// 或 leader 正在处理并发 AddVoter。若第一次失败就直接 panic，节点会带着
+			// 「raft 配置里已加入、本地却没有状态」的半成品状态反复重启（实测会把
+			// seed 的 quorum 打散）。这里重试到超时，交给 K8s 重启兜底。
+			deadline := time.Now().Add(joinRetryTimeout)
+			for {
+				err = cluster.joinCluster(cfg)
+				if err == nil {
+					break
 				}
+				if time.Now().After(deadline) {
+					return nil, fmt.Errorf("join cluster timeout after %s: %w", joinRetryTimeout, err)
+				}
+				logger.Warn(fmt.Sprintf("join cluster failed: %v, retrying", err))
+				time.Sleep(time.Second)
 			}
 		}
 	} else {
 		masterAddr := cluster.raftNode.FSM.GetMaster(cluster.SelfID())
 		if masterAddr != "" {
-			err := cluster.SlaveOf(masterAddr)
-			if err != nil {
-				panic(err)
+			// 副本重启时主节点可能也在滚动重启；短暂重试，避免整个集群因
+			// quorum 成员缺席而无法恢复。
+			deadline := time.Now().Add(joinRetryTimeout)
+			for {
+				err := cluster.SlaveOf(masterAddr)
+				if err == nil {
+					break
+				}
+				if time.Now().After(deadline) {
+					return nil, fmt.Errorf("start replication from %s timeout: %w", masterAddr, err)
+				}
+				logger.Warn(fmt.Sprintf("start replication from %s failed: %v, retrying", masterAddr, err))
+				time.Sleep(time.Second)
 			}
 		}
 	}
@@ -217,6 +220,36 @@ func (cluster *Cluster) Close() {
 // LoadRDB real implementation of loading rdb file
 func (cluster *Cluster) LoadRDB(dec *rdbcore.Decoder) error {
 	return cluster.db.LoadRDB(dec)
+}
+
+// joinRetryTimeout 是加入集群/恢复复制的重试窗口。
+// 覆盖 K8s 多 Pod 同时启动、leader 选举、滚动重启等场景。
+const joinRetryTimeout = 60 * time.Second
+
+// joinCluster 向 seed 发送一次加入请求；副本还会在元数据写入后启动复制。
+// 该函数可重复调用：AddToRaft 对已存在的节点返回成功，FSM 的 join 事件也是幂等的。
+func (cluster *Cluster) joinCluster(cfg *Config) error {
+	conn, err := cluster.connections.BorrowPeerClient(cfg.JoinAddress)
+	if err != nil {
+		return err
+	}
+	defer cluster.connections.ReturnPeerClient(conn)
+	joinCmdLine := utils.ToCmdLine(joinClusterCommand, cfg.RedisAdvertiseAddr, cfg.RaftAdvertiseAddr)
+	if cfg.Master != "" {
+		joinCmdLine = append(joinCmdLine, []byte(cfg.Master))
+	}
+	logger.Infof("send join cluster request to %s", cfg.JoinAddress)
+	result := conn.Send(joinCmdLine)
+	if err := protocol.Try2ErrorReply(result); err != nil {
+		return err
+	}
+	// 关键：以副本身份加入时，raft 元数据里只记录了「谁是它的主」，
+	// 但本地不会自动开始复制。必须在这里真正执行一次 slaveof，
+	// 否则该节点会一直空转、replOffset 永远是 0（故障转移时也就无从比较数据新鲜度）。
+	if cfg.Master != "" {
+		return cluster.SlaveOf(cfg.Master)
+	}
+	return nil
 }
 
 // validateClusterSlotLayout 检查现有 Raft 元数据是否使用当前版本的 slot 布局。

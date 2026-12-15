@@ -179,7 +179,9 @@ func (node *Node) AddToRaft(redisAddr, raftAddr string) error {
 	id := raft.ServerID(redisAddr)
 	for _, srv := range configFuture.Configuration().Servers {
 		if srv.ID == id {
-			return errors.New("already in cluster")
+			// 幂等：join 重试时该节点可能已经写入 raft 配置。
+			// 早期实现返回 "already in cluster" 会让重试永远失败。
+			return nil
 		}
 	}
 	future := node.inner.AddVoter(id, raft.ServerAddress(raftAddr), 0, 0)

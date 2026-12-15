@@ -135,7 +135,11 @@ type Persister struct {
 	aofFinished chan struct{}
 	// pausingAof —— 重写 AOF 期间暂停正常写入用的锁
 	pausingAof sync.Mutex
-	currentDB  int
+	// sendMu/closed —— 关闭保护。SaveCmdLineOwned 持 RLock 投递/写盘，
+	// Close 持 Lock 后置 closed 并关闭 aofChan，避免关闭期间 panic: send on closed channel。
+	sendMu    sync.RWMutex
+	closed    bool
+	currentDB int
 	// listeners —— 命令落盘后的回调方（如主从复制的 master 向 slave 转发）
 	listeners map[Listener]struct{}
 	// buffer —— 复用的命令缓冲，减少分配
@@ -235,6 +239,28 @@ func (persister *Persister) RemoveListener(listener Listener) {
 	delete(persister.listeners, listener)
 }
 
+// ReplaceListener 在暂停 AOF 写的临界区内替换 listener，并执行 hook。
+//
+// 为什么需要这个原子操作：
+//   - writeBatch 的加锁顺序是 pausingAof -> listener.Callback -> masterStatus.mu；
+//   - 复制 backlog 重写需要同时替换 listener 和 backlog，如果调用方先持
+//     masterStatus.mu 再调用 RemoveListener（内部要 pausingAof），就会与
+//     writeBatch 形成 ABBA 死锁（压力测试中会把整个节点卡死）。
+//   - 统一在这里按 pausingAof -> hook 的顺序执行，hook 里可以安全拿 masterStatus.mu。
+func (persister *Persister) ReplaceListener(oldListener, newListener Listener, hook func()) {
+	persister.pausingAof.Lock()
+	defer persister.pausingAof.Unlock()
+	if oldListener != nil {
+		delete(persister.listeners, oldListener)
+	}
+	if newListener != nil {
+		persister.listeners[newListener] = struct{}{}
+	}
+	if hook != nil {
+		hook()
+	}
+}
+
 // SaveCmdLine —— 用途：把一条命令交给 AOF 处理。
 // always 策略：直接同步写（调用方阻塞）；其它策略：投进 channel 由后台 goroutine 写。
 func (persister *Persister) SaveCmdLine(dbIndex int, cmdLine CmdLine) {
@@ -245,6 +271,14 @@ func (persister *Persister) SaveCmdLine(dbIndex int, cmdLine CmdLine) {
 // 借自池子，persister 在落盘和 listeners 处理完后负责归还。
 func (persister *Persister) SaveCmdLineOwned(dbIndex int, cmdLine CmdLine, lineBuf *[][]byte) {
 	p := payload{cmdLine: cmdLine, dbIndex: dbIndex, lineBuf: lineBuf}
+	// 关闭保护：RLock 覆盖整个投递（包括可能阻塞的 channel send），
+	// Close 必须等所有在途投递完成后才能关闭 aofChan / aofFile。
+	persister.sendMu.RLock()
+	defer persister.sendMu.RUnlock()
+	if persister.closed {
+		releasePayload(&p)
+		return
+	}
 	// 加载 AOF 期间 aofChan 被临时置 nil，避免加载的命令又写回文件
 	if persister.aofChan == nil {
 		releasePayload(&p)
@@ -448,9 +482,22 @@ func (persister *Persister) Close() {
 	}
 	persister.maintenance.Lock()
 	defer persister.maintenance.Unlock()
-	if persister.aofFile != nil {
+	// 排空在途 SaveCmdLineOwned 后再关闭 channel，避免 send on closed channel。
+	persister.sendMu.Lock()
+	if persister.closed {
+		persister.sendMu.Unlock()
+		return
+	}
+	persister.closed = true
+	started := persister.aofChan != nil && persister.aofFile != nil
+	if started {
 		close(persister.aofChan)
+	}
+	persister.sendMu.Unlock()
+	if started {
 		<-persister.aofFinished // wait for aof finished
+	}
+	if persister.aofFile != nil {
 		err := persister.aofFile.Close()
 		if err != nil {
 			logger.Warn(err)

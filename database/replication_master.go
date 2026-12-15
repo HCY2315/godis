@@ -113,6 +113,10 @@ type masterStatus struct {
 	rdbFilename  string                            // 用于复制的临时 RDB 文件名
 	aofListener  *replAofListener                  // 把写命令同步到 backlog / slave 的监听器
 	rewriting    atomic.Boolean                    // 是否正在重写
+	// replSendCh 唤醒独立的复制发送协程（缓冲 1，多次通知合并）。
+	// 复制发送绝对不能放在 AOF 写盘协程里：慢副本会把网络写阻塞，
+	// 进而卡住 AOF 队列并让整个主节点不可写。
+	replSendCh chan struct{}
 }
 
 // bgSaveForReplication —— 用途：后台生成 RDB 并发送给等待中的 slave（不阻塞主线程）。
@@ -140,6 +144,7 @@ func (server *Server) saveForReplication() error {
 		return fmt.Errorf("create temp rdb failed: %v", err)
 	}
 	rdbFilename := rdbFile.Name()
+	_ = rdbFile.Close() // 只是占一个临时文件名，GenerateRDBForReplication 会原子 rename 覆盖
 	server.masterStatus.mu.Lock()
 	server.masterStatus.bgSaveState = bgSaveRunning
 	server.masterStatus.rdbFilename = rdbFilename // todo: can reuse config.Properties.RDBFilename?
@@ -154,7 +159,7 @@ func (server *Server) saveForReplication() error {
 	if err != nil {
 		return err
 	}
-	aofListener.readyToSend = true
+	aofListener.readyToSend.Set(true)
 
 	// change bgSaveState and get waitSlaves for sending
 	waitSlaves := make(map[*slaveClient]struct{})
@@ -175,6 +180,7 @@ func (server *Server) saveForReplication() error {
 			continue
 		}
 	}
+	server.notifyReplicationSender()
 	return nil
 }
 
@@ -187,50 +193,83 @@ func (server *Server) rewriteRDB() error {
 		return fmt.Errorf("create temp rdb failed: %v", err)
 	}
 	rdbFilename := rdbFile.Name()
+	_ = rdbFile.Close() // 只用于占临时文件名
+
+	server.masterStatus.mu.RLock()
+	oldListener := server.masterStatus.aofListener
+	server.masterStatus.mu.RUnlock()
+
 	newBacklog := &replBacklog{}
 	aofListener := &replAofListener{
 		backlog: newBacklog,
 		mdb:     server,
 	}
 	hook := func() {
-		// pausing aof first, then lock masterStatus.
-		// use the same order as replAofListener to avoid dead lock
+		// 调用方（startGenerateRDB）已持有 pausingAof，这里拿 masterStatus.mu
+		// 与 writeBatch 的加锁顺序一致。
 		server.masterStatus.mu.Lock()
 		defer server.masterStatus.mu.Unlock()
-		newBacklog.beginOffset = server.masterStatus.backlog.currentOffset
+		// 关键：backlog 的 offset 必须是「绝对且单调」的。
+		// 原实现只设了 beginOffset，currentOffset 从 0 开始，导致：
+		//   - 副本 PSYNC 传回的绝对 offset 无法命中 isValidOffset；
+		//   - INFO master_repl_offset 归零；
+		//   - 每次副本重连都退化成全量同步。
+		offset := server.masterStatus.backlog.currentOffset
+		newBacklog.beginOffset = offset
+		newBacklog.currentOffset = offset
 	}
 	err = server.persister.GenerateRDBForReplication(rdbFilename, aofListener, hook)
-	if err != nil { // wait rdb result
+	if err != nil {
+		// startGenerateRDB 已经把 aofListener 注册进去了，失败时要清理。
+		server.persister.ReplaceListener(aofListener, nil, nil)
 		return err
 	}
-	server.masterStatus.mu.Lock()
-	server.masterStatus.rdbFilename = rdbFilename
-	server.masterStatus.backlog = newBacklog
-	server.persister.RemoveListener(server.masterStatus.aofListener)
-	server.masterStatus.aofListener = aofListener
-	server.masterStatus.mu.Unlock()
-	// It is ok to know that new backlog is ready later, so we change readyToSend without sync
-	// But setting readyToSend=true must after new backlog is really ready (that means master.mu.Unlock)
-	aofListener.readyToSend = true
+	// 在 pausingAof 临界区内原子替换 listener 与 backlog。
+	// 不能先锁 masterStatus.mu 再调 RemoveListener：那会和 writeBatch
+	// （pausingAof -> Callback -> masterStatus.mu）形成 ABBA 死锁。
+	server.persister.ReplaceListener(oldListener, aofListener, func() {
+		server.masterStatus.mu.Lock()
+		server.masterStatus.rdbFilename = rdbFilename
+		server.masterStatus.backlog = newBacklog
+		server.masterStatus.aofListener = aofListener
+		aofListener.readyToSend.Set(true)
+		server.masterStatus.mu.Unlock()
+	})
+	server.notifyReplicationSender()
 	return nil
 }
 
 // masterFullReSyncWithSlave send replication header, rdb file and all backlogs to slave
 func (server *Server) masterFullReSyncWithSlave(slave *slaveClient) error {
+	server.masterStatus.mu.RLock()
+	replId := server.masterStatus.replId
+	beginOffset := server.masterStatus.backlog.beginOffset
+	rdbFilename := server.masterStatus.rdbFilename
+	server.masterStatus.mu.RUnlock()
+
+	setConnWriteDeadline(slave.conn, replFullSyncWriteTimeout)
+	defer setConnWriteDeadline(slave.conn, 0)
+
 	// write replication header
-	header := "+FULLRESYNC " + server.masterStatus.replId + " " +
-		strconv.FormatInt(server.masterStatus.backlog.beginOffset, 10) + protocol.CRLF
+	header := "+FULLRESYNC " + replId + " " +
+		strconv.FormatInt(beginOffset, 10) + protocol.CRLF
 	_, err := slave.conn.Write([]byte(header))
 	if err != nil {
 		return fmt.Errorf("write replication header to slave failed: %v", err)
 	}
 	// send rdb
-	rdbFile, err := os.Open(server.masterStatus.rdbFilename)
+	rdbFile, err := os.Open(rdbFilename)
 	if err != nil {
-		return fmt.Errorf("open rdb file %s for replication error: %v", server.masterStatus.rdbFilename, err)
+		return fmt.Errorf("open rdb file %s for replication error: %v", rdbFilename, err)
 	}
+	defer rdbFile.Close()
+	server.masterStatus.mu.Lock()
 	slave.state = slaveStateSendingRDB
-	rdbInfo, _ := os.Stat(server.masterStatus.rdbFilename)
+	server.masterStatus.mu.Unlock()
+	rdbInfo, err := os.Stat(rdbFilename)
+	if err != nil {
+		return fmt.Errorf("stat rdb file %s error: %v", rdbFilename, err)
+	}
 	rdbSize := rdbInfo.Size()
 	rdbHeader := "$" + strconv.FormatInt(rdbSize, 10) + protocol.CRLF
 	_, err = slave.conn.Write([]byte(rdbHeader))
@@ -276,11 +315,15 @@ func (server *Server) masterTryPartialSyncWithSlave(slave *slaveClient, replId s
 		server.masterStatus.mu.RUnlock()
 		return cannotPartialSync
 	}
+	localReplId := server.masterStatus.replId
 	backlog, currentOffset := server.masterStatus.backlog.getSnapshotAfter(slaveOffset)
 	server.masterStatus.mu.RUnlock()
 
+	setConnWriteDeadline(slave.conn, replFullSyncWriteTimeout)
+	defer setConnWriteDeadline(slave.conn, 0)
+
 	// send replication header
-	header := "+CONTINUE " + server.masterStatus.replId + protocol.CRLF
+	header := "+CONTINUE " + localReplId + protocol.CRLF
 	_, err := slave.conn.Write([]byte(header))
 	if err != nil {
 		return fmt.Errorf("write replication header to slave failed: %v", err)
@@ -300,6 +343,55 @@ func (server *Server) masterTryPartialSyncWithSlave(slave *slaveClient, replId s
 	// set slave online
 	server.setSlaveOnline(slave, currentOffset)
 	return nil
+}
+
+// 复制网络写超时：避免失联/假死副本把发送协程永久卡住。
+// 全量同步要传整份 RDB，给更长的时间。
+const (
+	replUpdateWriteTimeout   = 30 * time.Second
+	replFullSyncWriteTimeout = 60 * time.Second
+)
+
+// writeDeadlineSetter 只有带底层 net.Conn 的连接实现（*connection.Connection）。
+type writeDeadlineSetter interface {
+	SetWriteDeadline(time.Time) error
+}
+
+func setConnWriteDeadline(c redis.Connection, timeout time.Duration) {
+	setter, ok := c.(writeDeadlineSetter)
+	if !ok {
+		return
+	}
+	if timeout > 0 {
+		_ = setter.SetWriteDeadline(time.Now().Add(timeout))
+	} else {
+		_ = setter.SetWriteDeadline(time.Time{})
+	}
+}
+
+func (server *Server) notifyReplicationSender() {
+	if server.masterStatus == nil || server.masterStatus.replSendCh == nil {
+		return
+	}
+	select {
+	case server.masterStatus.replSendCh <- struct{}{}:
+	default:
+	}
+}
+
+// replicationSender 独立负责把 backlog 推给副本。
+// AOF 写盘协程只做内存追加 + 非阻塞通知，绝不执行副本网络 IO。
+func (server *Server) replicationSender() {
+	for {
+		select {
+		case <-server.masterStatus.replSendCh:
+			if err := server.masterSendUpdatesToSlave(); err != nil {
+				logger.Errorf("masterSendUpdatesToSlave error: %v", err)
+			}
+		case <-server.closeChan:
+			return
+		}
+	}
 }
 
 // masterSendUpdatesToSlave only sends data to online slaves after bgSave is finished
@@ -327,6 +419,10 @@ func (server *Server) masterSendUpdatesToSlave() error {
 		if slaveBeginOffset < 0 {
 			slaveBeginOffset = 0
 		}
+		if slaveBeginOffset > int64(len(backlog)) {
+			slaveBeginOffset = int64(len(backlog))
+		}
+		setConnWriteDeadline(slave.conn, replUpdateWriteTimeout)
 		_, err := slave.conn.Write(backlog[slaveBeginOffset:])
 		if err == nil {
 			slave.sentOffset = currentOffset
@@ -336,6 +432,7 @@ func (server *Server) masterSendUpdatesToSlave() error {
 				err = f.Flush()
 			}
 		}
+		setConnWriteDeadline(slave.conn, 0)
 		slave.sendMu.Unlock()
 		if err != nil {
 			logger.Errorf("send updates backlog to slave failed: %v", err)
@@ -496,9 +593,8 @@ func (server *Server) masterCron() {
 	}
 	backlogSize := len(server.masterStatus.backlog.buf)
 	server.masterStatus.mu.Unlock()
-	if err := server.masterSendUpdatesToSlave(); err != nil {
-		logger.Errorf("masterSendUpdatesToSlave error: %v", err)
-	}
+	// 仅通知发送协程去写网络；masterCron 自身不能阻塞在慢副本上。
+	server.notifyReplicationSender()
 	if backlogSize > maxBacklogSize && !server.masterStatus.rewriting.Get() {
 		go func() {
 			server.masterStatus.rewriting.Set(true)
@@ -515,25 +611,26 @@ func (server *Server) masterCron() {
 // 用途：每当命令写入 AOF，就把命令同时追加进 backlog 并推送给 slave，
 // 这样“落盘”和“主从同步”走同一条命令流，保证顺序一致。
 type replAofListener struct {
-	mdb         *Server
-	backlog     *replBacklog // 注意：可能不是 mdb.masterStatus.backlog
-	readyToSend bool         // RDB 还没发完之前不推送，避免 slave 收到超出快照的命令
+	mdb     *Server
+	backlog *replBacklog // 注意：可能不是 mdb.masterStatus.backlog
+	// readyToSend 用原子访问：RDB 还没发完之前不推送，避免 slave 收到超出快照的命令。
+	readyToSend atomic.Boolean
 }
 
-// Callback —— 用途：AOF 写入回调。先追加进 backlog，若 RDB 已就绪则推送给 slave。
+// Callback —— 用途：AOF 写入回调。只把命令追加进 backlog 并异步唤醒发送协程。
+// 绝不在 AOF 写盘 goroutine 里做副本网络 IO，否则慢副本会拖死写路径。
 func (listener *replAofListener) Callback(cmdLines []CmdLine) {
-	listener.mdb.masterStatus.mu.Lock()
+	server := listener.mdb
+	server.masterStatus.mu.Lock()
 	for _, cmdLine := range cmdLines {
 		reply := protocol.MakeMultiBulkReply(cmdLine)
 		listener.backlog.appendBytes(reply.ToBytes())
 	}
-	listener.mdb.masterStatus.mu.Unlock()
+	server.masterStatus.mu.Unlock()
 	// listener could receive updates generated during rdb saving in progress
 	// Do not send updates to slave before rdb saving is finished
-	if listener.readyToSend {
-		if err := listener.mdb.masterSendUpdatesToSlave(); err != nil {
-			logger.Errorf("masterSendUpdatesToSlave after receive aof error: %v", err)
-		}
+	if listener.readyToSend.Get() {
+		server.notifyReplicationSender()
 	}
 }
 
@@ -548,10 +645,22 @@ func (server *Server) initMasterStatus() {
 		onlineSlaves: make(map[*slaveClient]struct{}),
 		bgSaveState:  bgSaveIdle,
 		rdbFilename:  "",
+		replSendCh:   make(chan struct{}, 1),
 	}
 }
 
 func (server *Server) stopMaster() {
+	// 先摘 AOF listener：RemoveListener 需要 pausingAof，
+	// 不能持 masterStatus.mu 调用（会与 writeBatch 形成 ABBA 死锁）。
+	if server.masterStatus != nil && server.persister != nil {
+		server.masterStatus.mu.RLock()
+		listener := server.masterStatus.aofListener
+		server.masterStatus.mu.RUnlock()
+		if listener != nil {
+			server.persister.RemoveListener(listener)
+		}
+	}
+
 	server.masterStatus.mu.Lock()
 	defer server.masterStatus.mu.Unlock()
 
@@ -564,9 +673,6 @@ func (server *Server) stopMaster() {
 	}
 
 	// clean master status
-	if server.persister != nil {
-		server.persister.RemoveListener(server.masterStatus.aofListener)
-	}
 	_ = os.Remove(server.masterStatus.rdbFilename)
 	server.masterStatus.rdbFilename = ""
 	server.masterStatus.replId = ""

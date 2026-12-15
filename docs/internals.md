@@ -143,6 +143,10 @@ ZADD 分配 96B/6 次 → 32B/3 次，P32 1.38M → 1.93M。
 `addAofOwned`，否则 AOF 会静默失效或退化成非池化路径
 （`aofEnabled` 漏继承的问题由 `TestAof` 捕获）。
 
+另一个压测抓到的坑：`bindPersister` 的闭包原来捕获了 `singleDB` 指针，
+`FLUSHDB` 替换 DB 后，新 DB 继承的回调仍引用旧 DB，导致旧 DB 整张数据表
+无法被 GC（空库仍占 160MB+）。现在闭包只捕获 `dbIndex`。
+
 ### 2.6 代理转发：原始字节透传
 
 `cluster-redirect no` 时，非本节点 key 通过 `Relay` 转发。旧实现走 `redis/client`：
@@ -175,7 +179,9 @@ ZADD 分配 96B/6 次 → 32B/3 次，P32 1.38M → 1.93M。
 - 重写收尾修复：tmpFile 必须先 `Sync()` 再 `Close()`，之后才能 `rename`，
   否则 fsync 失败且 rename 前没有落盘保证；
 - `maxmemory` 支持 `1280mb` 等大小单位；k3s 配置设为 1280mb
-  （容器 limit 2Gi，留出 Go 运行时与 AOF 缓冲余量）。
+  （容器 limit 2Gi，留出 Go 运行时与 AOF 缓冲余量）；
+- noeviction 只拒绝带 `denyoom` 标志的命令，`DEL/HDEL/SREM/EXPIRE/FLUSHDB`
+  等清理命令仍允许；超限期间每秒 GC 复核，删除数据后可恢复写。
 
 ### 2.8 AOF 命令池
 
@@ -225,6 +231,10 @@ ZADD 分配 96B/6 次 → 32B/3 次，P32 1.38M → 1.93M。
 `addAofOwned`，否则 AOF 会静默失效或退化成非池化路径
 （`aofEnabled` 漏继承的问题由 `TestAof` 捕获）。
 
+另一个压测抓到的坑：`bindPersister` 的闭包原来捕获了 `singleDB` 指针，
+`FLUSHDB` 替换 DB 后，新 DB 继承的回调仍引用旧 DB，导致旧 DB 整张数据表
+无法被 GC（空库仍占 160MB+）。现在闭包只捕获 `dbIndex`。
+
 ### 2.6 代理转发：原始字节透传
 
 `cluster-redirect no` 时，非本节点 key 通过 `Relay` 转发。旧实现走 `redis/client`：
@@ -257,7 +267,9 @@ ZADD 分配 96B/6 次 → 32B/3 次，P32 1.38M → 1.93M。
 - 重写收尾修复：tmpFile 必须先 `Sync()` 再 `Close()`，之后才能 `rename`，
   否则 fsync 失败且 rename 前没有落盘保证；
 - `maxmemory` 支持 `1280mb` 等大小单位；k3s 配置设为 1280mb
-  （容器 limit 2Gi，留出 Go 运行时与 AOF 缓冲余量）。
+  （容器 limit 2Gi，留出 Go 运行时与 AOF 缓冲余量）；
+- noeviction 只拒绝带 `denyoom` 标志的命令，`DEL/HDEL/SREM/EXPIRE/FLUSHDB`
+  等清理命令仍允许；超限期间每秒 GC 复核，删除数据后可恢复写。
 
 ### 2.8 AOF 命令池
 

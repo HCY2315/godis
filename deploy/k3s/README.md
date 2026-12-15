@@ -88,6 +88,26 @@ maxmemory-policy noeviction
 超过 `maxmemory` 后读继续、写返回 OOM 错误，不会直接把容器打到 OOMKill；
 `godis_maxmemory_bytes` / `godis_memory_over_limit` 可监控。
 
+实测（128MB、noeviction、1KB value）：
+
+```text
+1,000,000 次 SET 尝试：
+  accepted ≈ 194k
+  OOM rejected = 805,663
+  err_sample = OOM command not allowed when used memory > 'maxmemory'
+读命令正常
+DEL / FLUSHDB 正常（清理命令不被 OOM 拒绝）
+FLUSHDB 后 GC 复核，memory_over_limit 归 0，SET 恢复成功
+```
+
+### AOF 自动重写压力测试
+
+低阈值（1%/64MB）下持续写入：
+
+- 单次 1KB value 300k 写入触发重写：372MB → 53MB；
+- 多轮 1.5M 写入共触发 4 次重写，`rewrite_failures_total=0`；
+- 客户端 P=1 p99 0.75ms，无明显抖动。
+
 ### 重要：CPU limit 会影响 Go 的 GOMAXPROCS
 
 实测同一镜像、同一压测客户端：

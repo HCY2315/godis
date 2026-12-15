@@ -148,8 +148,10 @@ func NewStandaloneServer() *Server {
 	server.maxMemory = config.Properties.MaxMemory
 	server.maxMemoryPolicy = normalizeMaxMemoryPolicy(config.Properties.MaxMemoryPolicy)
 
-	// 内存保护：配置了 maxmemory 才启动采样协程（noeviction：超限后拒绝写）
+	// 后台协程的统一退出信号；复制发送协程也依赖它。
 	server.closeChan = make(chan struct{})
+	go server.replicationSender()
+	// 内存保护：配置了 maxmemory 才启动采样协程（noeviction：超限后拒绝写）
 	if config.Properties.MaxMemory > 0 {
 		go server.memoryCron()
 	}
@@ -355,6 +357,21 @@ func (server *Server) Exec(c redis.Connection, cmdLine [][]byte) (result redis.R
 // AfterClientClose does some clean after client close connection
 func (server *Server) AfterClientClose(c redis.Connection) {
 	pubsub.UnsubscribeAll(server.hub, c)
+	if c == nil || server.masterStatus == nil {
+		return
+	}
+	// 副本断线后必须清理其在 master 侧的在线状态。
+	// 否则旧连接会一直留在 onlineSlaves/slaveMap 里：
+	//   - connected_slaves 出现同一个 ip:port 重复两条；
+	//   - lastAckTime 不再更新，replication_max_lag_seconds 虚高；
+	//   - 每次更新还会尝试往已关闭的连接写。
+	server.masterStatus.mu.Lock()
+	if slave, ok := server.masterStatus.slaveMap[c]; ok {
+		delete(server.masterStatus.slaveMap, c)
+		delete(server.masterStatus.waitSlaves, slave)
+		delete(server.masterStatus.onlineSlaves, slave)
+	}
+	server.masterStatus.mu.Unlock()
 }
 
 // Close graceful shutdown database

@@ -78,10 +78,11 @@ func TestNodeLifecycle(t *testing.T) {
 		t.Fatalf("Propose migrate failed: %v", err)
 	}
 
-	//添加节点到raft
+	// 添加已存在的节点必须幂等成功：启动重试会重复 join，
+	// 若返回 "already in cluster" 会让重试永远失败。
 	err = node.AddToRaft(cfg.RedisAdvertiseAddr, cfg.RaftListenAddr)
-	if err == nil {
-		t.Log("AddToRaft should fail for existing node")
+	if err != nil {
+		t.Fatalf("AddToRaft should be idempotent, got %v", err)
 	}
 
 	//Evict节点

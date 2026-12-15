@@ -13,6 +13,7 @@ import (
 	"net/http"
 	_ "net/http/pprof" // 仅当设置 PPROF=1 时通过环境变量开启，见 main()
 	"os"
+	"strings"
 	"sync/atomic"
 
 	"github.com/hdt3213/godis/cluster"
@@ -55,11 +56,16 @@ func fileExists(filename string) bool {
 
 func main() {
 	print(banner)
-	// 【可选】性能分析：设置环境变量 PPROF=1 时，在 127.0.0.1:6060 暴露 pprof。
+	// 【可选】性能分析：设置环境变量 PPROF 时暴露 pprof。
+	// PPROF=1 默认监听 127.0.0.1:6060；多实例调试时可写 PPROF=127.0.0.1:6061 指定地址。
 	// 生产环境默认关闭；排查 CPU/内存/协程问题时再临时开启。
-	if os.Getenv("PPROF") != "" {
+	if pprofEnv := os.Getenv("PPROF"); pprofEnv != "" {
+		pprofAddr := "127.0.0.1:6060"
+		if strings.Contains(pprofEnv, ":") {
+			pprofAddr = pprofEnv
+		}
 		go func() {
-			_ = http.ListenAndServe("127.0.0.1:6060", nil)
+			_ = http.ListenAndServe(pprofAddr, nil)
 		}()
 	}
 	// 【阶段1】初始化日志：输出到 logs/godis-YYYY-MM-DD.log
