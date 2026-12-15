@@ -41,6 +41,11 @@ maxmemory-policy allkeys-lru
 但 `DEL/HDEL/SREM/ZREM/EXPIRE/PERSIST/FLUSHDB` 等清理命令仍然允许，避免超限后无法自救。
 超限期间 background 每 1 秒做一次 GC 复核，删除 key 后可以恢复写入。
 
+> 注意：`used_memory` 取的是 Go `HeapAlloc`，包含 AOF 重写、复制 backlog、解析缓冲等
+> 临时分配与尚未回收的垃圾。压测中在 1GB 上限下，高写入+AOF 重写瞬间可能出现
+> 短暂超限（随后 GC 复核恢复）。生产部署建议 `maxmemory` 只占容器内存的
+> 60%~70%（例如 2Gi 容器配 1280mb），给 Go 运行时和临时分配留余量。
+
 ---
 
 ## 3. 实现细节

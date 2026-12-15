@@ -577,3 +577,73 @@ P=64，c=200：
 - 两者都开 AOF everysec，Redis 也已切到 tmpfs，避免磁盘差异；
 - Godis 数据来自长时间连续压测后，Redis 是新一轮进程，有热降频/噪声影响；
 - Redis 7 没有向量集合，向量项无法同条件对比。
+
+
+### 7.18 本地 3 主 3 从长稳压测（2026-12-15）
+
+部署：本机直接启 6 个二进制进程（3 master + 3 slave），
+`cluster-redirect no`，AOF everysec，`auto-aof-rewrite 100% / 64MB`，
+`maxmemory 1280mb`（对齐 k3s 配置），16384 slot 基本均分
+（5462 / 5462 / 5460）。
+
+压测客户端 `cmd/godis-bench`，`cluster` 直连模式，c=100，P=32。
+
+#### 阶段 A：连接频繁建立/退出的短压测
+
+20 轮 × 200k 命令，256B value，10 轮 SET + 10 轮 GET：
+
+| 操作 | QPS 均值 | QPS 范围 | p99（首/中/末） |
+|---|---:|---:|---:|
+| SET | 508,610 | 343,690 – 601,971 | 31.8 / 42.8 / 57.9 ms |
+| GET | 909,720 | 659,584 – 1,100,447 | 31.8 / 15.0 / 20.1 ms |
+
+错误数 0；每轮后检查 3 个 master 均正常响应。
+
+#### 阶段 B：持续混合读写（约 5 分 20 秒）
+
+100 轮 × 1,000,000 命令，128B value，key 空间 300k，
+50 轮 SET + 50 轮 GET，共 1 亿次操作：
+
+| 操作 | 命令数 | QPS 均值 | QPS 范围 | p50 范围 | p99 范围 |
+|---|---:|---:|---:|---:|---:|
+| SET | 50,000,000 | 496,369 | 283,983 – 702,964 | 2.15 – 3.41 ms | 19.1 – 28.7 ms |
+| GET | 50,000,000 | 852,856 | 541,920 – 1,158,271 | 1.62 – 2.58 ms | 8.6 – 14.9 ms |
+
+- 全程 `err=0`、节点无卡死/无请求超时；
+- 3 个 master 的 `godis_aof_rewrite_total` 最终 16 / 17 / 17，
+  从节点 16~17，`rewrite_failures_total=0`；
+- `godis_memory_over_limit=0`，无 OOM 写拒绝；
+- 峰值 `HeapAlloc`：master 最高约 926MB（maxmemory 1280MB），
+  进程 RSS 最高约 1.13GB；
+- 每个 master `connected_slaves=1`，全量同步/增量流无 `unexpected payload`；
+- 压测结束主从 offset 完全一致（每对 3.95GB 复制流，`lag=0`），
+  每个节点 266.5k keys，主从 key 数一致。
+
+#### 压测中顺带做的故障转移演练
+
+- 12:45:03 `kill -9` 主节点 node2（7403），同时保持 20k/轮写负载；
+- 约 11 秒后 `CLUSTER NODES` 更新：原副本 replica2（7413）提升为新主，
+  原主 node2 标记为 7413 的 slave；
+- 客户端在新拓扑生效前（约 6 秒）有连接错误（bench 只在 MOVED 时刷新路由），
+  拓扑更新后 `err=0`，写入在新主上继续；
+- 重启旧主 node2：修复 `FSM.changed` 回调后自动降级为 slave，
+  向新主全量同步（7.46MB RDB）并进入 online，`dbsize` 与新主一致，
+  新主写入可正常复制到旧主。
+
+#### 这轮长稳压测发现并修复的问题
+
+1. **AOF 写盘协程 vs 复制 backlog 重写的 ABBA 死锁**：节点写入高峰卡死，
+   AOF 队列写满后分片锁被占，读命令也阻塞；
+2. **复制 backlog 重写 offset 归零 + 心跳 ping 绕过 listener**：
+   新旧流字节错位，副本解析到 `$128` 后复制流中断；
+3. **AOF 写盘同步做副本网络 IO**：慢副本会反压卡死主节点写路径，
+   改为独立发送协程 + 写超时 + 64MB FIFO backlog 裁剪；
+4. **AOF Close 与并发写产生 `send on closed channel`**；
+5. **副本断线后未清理 onlineSlaves**（重复 `connected_slaves`、lag 虚高）；
+6. **副本全量同步后 AOF 自动重写未启动 / 临时 persister 未关闭**；
+   连接失败会把副本静默降级成 master（`slaveOfNone`）且不重试；
+7. **集群并发 join 时 seed 失去 leader 导致加入失败且无重试**；
+   `AddToRaft` 非幂等、无 leader 时报错模糊；
+8. **故障转移旧主重启后不降级**：`FSM.changed -> watcher` 回调未接线；
+9. **maxmemory 监控的是 Go `HeapAlloc`**：AOF 重写瞬间的临时分配可能短暂触发
+   OOM（`docs/maxmemory.md` 已注明需要为容器留 30%~40% 余量）。

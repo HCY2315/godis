@@ -547,13 +547,39 @@ StartRewrite（暂停写入 + 记录当前文件大小）
 
 | 组件 | 作用 |
 |---|---|
-| `replId + offset` | 标识一次复制流及进度 |
-| `replBacklog` | 环形缓冲，**上限 10MB**，断线重连时做增量同步 |
-| `PSYNC` | 全量（发 RDB）或增量（发 backlog） |
+| `replId + offset` | 标识一次复制流及进度；offset 为**绝对字节偏移**，只增不减 |
+| `replBacklog` | FIFO 缓冲，默认上限 **64MB**；超限 copy-on-trim 裁剪最旧字节并推进 `beginOffset` |
+| `replAofListener` | 写命令只做内存追加 + 非阻塞唤醒发送协程，不在 AOF 写盘协程里做网络 IO |
+| `replicationSender` | 独立协程负责把 backlog 增量写给副本；单副本写超时 30s，慢副本断开重连 |
+| `PSYNC` | 增量（发 `+CONTINUE` + backlog）或全量（按需生成 RDB 快照 + 从快照 offset 起的 backlog） |
 | `REPLCONF ACK` | 从节点周期上报已处理 offset |
 
 语义：**异步复制**——主节点写入 backlog 后立即回客户端，不等 ACK。
 因此主节点故障时可能丢「尚未传到从节点」的尾部数据。
+
+### 10.1 压测中暴露并修复的复制/关闭并发问题
+
+- **ABBA 死锁**：AOF 写盘协程持 `pausingAof` 后在复制回调里申请 `masterStatus.mu`；
+  `rewriteRDB` 持 `masterStatus.mu` 后调 `RemoveListener` 申请 `pausingAof`。
+  高写入下会死锁，AOF 队列写满后所有写命令卡在分片锁上，节点连读都挂。
+  现在统一为 `pausingAof -> masterStatus.mu`，通过 `Persister.ReplaceListener`
+  在同一临界区替换 listener/backlog；`stopMaster` 也先摘 listener 再锁 masterStatus。
+- **backlog 重写后 offset 归零**：`beginOffset` 推进但 `currentOffset` 从 0 开始，
+  且心跳 `ping` 绕过了 listener 直接写旧 backlog，导致新旧流 offset 错位，
+  副本解析到 `$128` 后流损坏。现在 offset 绝对单调、心跳走
+  `Persister.AppendRawToListeners`（与写命令同一临界区），并去掉周期性重建 RDB：
+  backlog 超限只裁剪，只有副本请求全量同步时才生成新 RDB，按快照 offset 补发后续命令。
+- **慢副本反压**：原实现 AOF 写盘协程同步写副本连接，慢副本会卡死 AOF 队列。
+  现在复制发送独立成协程并带写超时；backlog 裁剪用新数组拷贝，避免覆盖正在发送的旧切片。
+- **关闭竞态**：`Close` 与并发 `SaveCmdLine` 可能出现 `send on closed channel`。
+  `Persister` 增加 `sendMu/closed`，关闭前排空在途投递，关闭后写入安全丢弃。
+- **副本清理与重建**：连接关闭时从 `slaveMap/waitSlaves/onlineSlaves` 清理；
+  全量同步创建的临时 persister 必须 Close 后再 rename，且重建后的 persister 要
+  `StartAutoRewrite()`，否则副本 AOF 无限增长；连接失败保持 slave 身份并退避重试，
+  不会再调用 `slaveOfNone` 静默降级成 master。
+- **故障转移旧主降级**：`FSM.changed` 原本从未接到 watcher，导致旧主重启后停留在
+  master 角色。现在 `FSM.changed -> watcher.watch -> onFailover -> slaveof` 真正生效，
+  旧主会以副本身份回归并走全量同步。
 
 ---
 
