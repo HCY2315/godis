@@ -98,7 +98,9 @@ func (backlog *replBacklog) getSnapshotAfter(beginOffset int64) ([]byte, int64) 
 }
 
 func (backlog *replBacklog) isValidOffset(offset int64) bool {
-	return offset >= backlog.beginOffset && offset < backlog.currentOffset
+	// offset == currentOffset 表示副本已经完全追上，应允许增量续传（空 backlog）。
+	// 原实现用 < 会把刚追平的副本误判为无法增量同步，退化成全量 RDB 重传。
+	return offset >= backlog.beginOffset && offset <= backlog.currentOffset
 }
 
 // masterStatus —— 命名含义：master 的复制状态总集。

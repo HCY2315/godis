@@ -313,3 +313,97 @@ func TestReplicationMasterRewriteRDB(t *testing.T) {
 	resp = slave.Exec(slaveConn, utils.ToCmdLine("get", "c"))
 	asserts.AssertBulkReply(t, resp, "c")
 }
+
+// TestRewriteRDBKeepsOffset 验证复制 backlog 重写后 offset 保持绝对单调，
+// 且副本用最新 offset 重连仍能走增量同步（CONTINUE），不会退化为全量同步。
+func TestRewriteRDBKeepsOffset(t *testing.T) {
+	tmpDir, err := ioutil.TempDir("", "godis-rewrite-repl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(tmpDir)
+	aofFilename := path.Join(tmpDir, "a.aof")
+	config.Properties = &config.ServerProperties{
+		Databases:      16,
+		AppendOnly:     true,
+		AppendFilename: aofFilename,
+		AppendFsync:    aof.FsyncNo,
+	}
+	master := mockServer()
+	aofHandler, err := NewPersister(master, aofFilename, true, aof.FsyncNo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	master.bindPersister(aofHandler)
+	defer aofHandler.Close()
+
+	conn := connection.NewFakeConn()
+	asserts.AssertNotError(t, master.Exec(conn, utils.ToCmdLine("SET", "a", "a")))
+
+	replConn := connection.NewFakeConn()
+	master.Exec(replConn, utils.ToCmdLine("psync", "?", "-1"))
+	masterChan := parser.ParseStream(replConn)
+	if p := <-masterChan; p.Err != nil {
+		t.Fatal(p.Err)
+	}
+	if p := <-masterChan; p.Err != nil { // rdb
+		t.Fatal(p.Err)
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		master.masterStatus.mu.RLock()
+		online := len(master.masterStatus.onlineSlaves)
+		master.masterStatus.mu.RUnlock()
+		if online > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("slave not online")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	asserts.AssertNotError(t, master.Exec(connection.NewFakeConn(), utils.ToCmdLine("SET", "b", "b")))
+	for master.currentReplOffset() == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("backlog did not receive write")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	oldOffset := master.currentReplOffset()
+
+	if err := master.rewriteRDB(); err != nil {
+		t.Fatalf("rewriteRDB: %v", err)
+	}
+	newOffset := master.currentReplOffset()
+	if newOffset < oldOffset {
+		t.Fatalf("offset went backwards after rewrite: old=%d new=%d", oldOffset, newOffset)
+	}
+	if err := master.Exec(connection.NewFakeConn(), utils.ToCmdLine("SET", "c", "c")); err == nil {
+		// Exec returns a reply; just trigger listener synchronously is not guaranteed
+	}
+	deadline = time.Now().Add(3 * time.Second)
+	for master.currentReplOffset() <= newOffset {
+		if time.Now().After(deadline) {
+			t.Fatal("backlog did not continue increasing after rewrite")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	// 用当前偏移重连：应返回 CONTINUE，而不是 FULLRESYNC。
+	master.masterStatus.mu.RLock()
+	replId := master.masterStatus.replId
+	master.masterStatus.mu.RUnlock()
+	replConn2 := connection.NewFakeConn()
+	master.Exec(replConn2, utils.ToCmdLine("psync", replId, strconv.FormatInt(master.currentReplOffset(), 10)))
+	stream2 := parser.ParseStream(replConn2)
+	p := <-stream2
+	if p.Err != nil {
+		t.Fatal(p.Err)
+	}
+	status, ok := p.Data.(*protocol.StatusReply)
+	if !ok || !strings.HasPrefix(status.Status, "CONTINUE") {
+		t.Fatalf("expect CONTINUE, got %s", string(p.Data.ToBytes()))
+	}
+}
