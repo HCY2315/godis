@@ -63,6 +63,8 @@ type DB struct {
 	addAof func(CmdLine)
 	// addAofOwned —— 与 addAof 相同，但允许在 AOF 真正写完后归还 CmdLine 切片。
 	addAofOwned func(CmdLine, *[][]byte)
+	// addAofTx —— 事务成功提交后一次性写入 MULTI ... EXEC 原子批次。
+	addAofTx func([]CmdLine)
 	// aofEnabled —— 是否真的需要写 AOF/复制 backlog。
 	// 未开启时命令层可以跳过 ToCmdLine 的构造，省掉每条写命令的分配。
 	aofEnabled bool
@@ -102,6 +104,7 @@ func makeDB() *DB {
 		ttlMap:     dict.MakeConcurrent(ttlDictSize),
 		versionMap: dict.MakeConcurrent(dataDictSize),
 		addAof:     func(line CmdLine) {}, // 空 AOF 回调（占位，开启持久化后被替换）
+		addAofTx:   func(lines []CmdLine) {},
 	}
 	return db
 }
@@ -115,6 +118,7 @@ func makeBasicDB() *DB {
 		ttlMap:     dict.MakeConcurrent(ttlDictSize),
 		versionMap: dict.MakeConcurrent(dataDictSize),
 		addAof:     func(line CmdLine) {},
+		addAofTx:   func(lines []CmdLine) {},
 	}
 	return db
 }

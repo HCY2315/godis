@@ -71,6 +71,21 @@ func IsEmptyMultiBulkReply(reply redis.Reply) bool {
 	return bytes.Equal(reply.ToBytes(), emptyMultiBulkBytes)
 }
 
+var nullMultiBulkBytes = []byte("*-1\r\n")
+
+// NullMultiBulkReply —— 命名含义：空数组（"*-1"）。
+// WATCH 发现 key 被改动时 EXEC 必须返回 null multi bulk（与 Redis 一致），
+// go-redis 的 Watch/TxFailedErr 依赖这个协议。
+type NullMultiBulkReply struct{}
+
+func (r *NullMultiBulkReply) ToBytes() []byte {
+	return nullMultiBulkBytes
+}
+
+func MakeNullMultiBulkReply() *NullMultiBulkReply {
+	return &NullMultiBulkReply{}
+}
+
 // NoReply —— 命名含义：不回复任何内容。用于 SUBSCRIBE 等由推送机制负责响应的命令。
 type NoReply struct{}
 

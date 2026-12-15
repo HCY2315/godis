@@ -69,6 +69,8 @@ type payload struct {
 	dbIndex int
 	// lineBuf 非空表示 cmdLine 借自命令切片池，写盘 + listeners 后归还。
 	lineBuf *[][]byte
+	// txCmds 非空表示这是一次事务提交：写盘/复制时包成 MULTI ... EXEC。
+	txCmds []CmdLine
 }
 
 func releasePayload(p *payload) {
@@ -326,6 +328,32 @@ func (persister *Persister) SaveCmdLineOwned(dbIndex int, cmdLine CmdLine, lineB
 	persister.aofChan <- p
 }
 
+// SaveTransaction —— 把一次成功提交的事务作为原子单元交给 AOF 与复制。
+// cmdLines 必须是已经深拷贝、归 Persister 所有的命令切片。
+// 写盘时编码为 MULTI + cmdLines + EXEC：即使崩溃截断在事务中间，
+// AOF 重放也只会把已经解析到的命令留在 MULTI 队列里，不会执行半个事务。
+func (persister *Persister) SaveTransaction(dbIndex int, cmdLines []CmdLine) {
+	if len(cmdLines) == 0 {
+		return
+	}
+	p := payload{dbIndex: dbIndex, txCmds: cmdLines}
+	persister.sendMu.RLock()
+	defer persister.sendMu.RUnlock()
+	if persister.closed || persister.aofChan == nil {
+		return
+	}
+	if persister.aofFsync == FsyncAlways {
+		persister.writeBatch([]payload{p})
+		return
+	}
+	persister.aofChan <- p
+}
+
+var (
+	multiCmdLine = CmdLine{[]byte("MULTI")}
+	execCmdLine  = CmdLine{[]byte("EXEC")}
+)
+
 // aofBatchSize 是单次 AOF 写入最多合并的命令数。
 // 吞吐来自把「每条命令一次 write」变成「每批一次 write」；
 // 上限避免一批占用过多内存/延迟过大。
@@ -382,6 +410,18 @@ func (persister *Persister) writeBatch(payloads []payload) {
 			persister.buffer = append(persister.buffer, selectCmd)
 			persister.writeBuf = protocol.AppendMultiBulk(persister.writeBuf, selectCmd)
 			curDB = p.dbIndex
+		}
+		if len(p.txCmds) > 0 {
+			// 事务作为连续字节写入同一个 writeBuf：MULTI ... EXEC。
+			persister.buffer = append(persister.buffer, multiCmdLine)
+			persister.writeBuf = protocol.AppendMultiBulk(persister.writeBuf, multiCmdLine)
+			for _, line := range p.txCmds {
+				persister.buffer = append(persister.buffer, line)
+				persister.writeBuf = protocol.AppendMultiBulk(persister.writeBuf, line)
+			}
+			persister.buffer = append(persister.buffer, execCmdLine)
+			persister.writeBuf = protocol.AppendMultiBulk(persister.writeBuf, execCmdLine)
+			continue
 		}
 		persister.buffer = append(persister.buffer, p.cmdLine)
 		persister.writeBuf = protocol.AppendMultiBulk(persister.writeBuf, p.cmdLine)

@@ -270,6 +270,7 @@ func (c *Connection) SetMultiState(state bool) {
 	if !state { // reset data when cancel multi
 		c.watching = nil
 		c.queue = nil
+		c.txErrors = nil
 		c.flags &= ^flagMulti // clean multi flag
 		return
 	}

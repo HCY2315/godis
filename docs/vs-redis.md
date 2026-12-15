@@ -49,15 +49,32 @@
 
 ## 4. 事务语义（最容易踩坑）
 
-| | Godis | Redis |
-|---|---|---|
-| MULTI/EXEC | 有 | 有 |
-| WATCH | 基于 key 版本号 | 基于 key 修改标记 |
-| 执行中某条命令失败 | **回滚已执行的命令**（undo log 逆序重放），返回 EXECABORT | **不回滚**，其余命令继续执行/已执行的保留 |
-| 崩溃时 | undo 日志丢失，无法回滚 | 无回滚概念 |
+### 4.1 支持矩阵
 
-> ⚠️ 所以「Godis 事务和 Redis 事务一样」是**错误假设**：Godis 提供的是更强的回滚语义，
-> 但依赖内存 undo，崩溃时不保证。
+| 能力 | Godis | Redis |
+|---|---|---|
+| 单机 `MULTI/EXEC/DISCARD` | ✅ | ✅ |
+| 单机 `WATCH` | ✅（key 版本号） | ✅ |
+| 执行中某条命令失败 | ✅ 回滚已执行命令（undo log 逆序重放），返回 `EXECABORT` | ❌ 不回滚，其余命令继续/已执行的保留 |
+| 事务写入 AOF | ✅ 整个事务以 `MULTI ... EXEC` 原子批次写入；截断在事务中间不会执行半个事务 | ✅ |
+| 事务复制到从节点 | ✅ 以 `MULTI ... EXEC` 流式复制，从节点原子应用 | ✅ |
+| 进程崩溃恢复 | ✅ 已完整落盘的提交全部恢复；未写完的事务视为未执行（仍受 `appendfsync` 丢 1s 窗口影响） | ✅ |
+| 集群同 slot `MULTI/EXEC/WATCH` | ✅（`{hashtag}` 保证同 slot；跨 slot 返回 `CROSSSLOT`） | ✅ |
+| 集群跨 slot 任意命令事务 | ❌（推荐 hashtag 或业务补偿） | ❌ |
+| 集群跨 slot 专用多键命令 | ✅ `MSET/MSETNX/DEL/RENAME/RENAMENX`（TCC + Raft 决定，补偿式原子提交） | ❌（返回 CROSSSLOT） |
+| 事务内 Lua/脚本 | ❌（无 EVAL） | ✅ |
+
+实现要点：
+
+- 单机/同 slot 事务在 `EXEC` 时一次性锁住所有相关 key，校验 `WATCH` 版本后再执行；
+- 事务内写命令的 AOF/复制输出先写内存缓冲，成功提交后作为一个 `MULTI ... EXEC` 批次下发；
+  回滚或 `EXECABORT` 时丢弃缓冲，不写任何中间命令或 undo 命令；
+- `WATCH` 失效时 `EXEC` 返回 Redis 兼容的 null multi bulk（`*-1`），go-redis 映射为 `TxFailedErr`；
+- 集群事务要求所有 WATCH key 与事务内命令 key 同属一个 slot；代理模式整体转发给 owner 执行，
+  直连模式在非 owner 返回 `MOVED`。
+
+> ⚠️ 与 Redis 的语义差异：Godis 在事务中某条命令执行失败时会**回滚整个事务**并返回 `EXECABORT`，
+> Redis 则不回滚。迁移前务必确认业务是否依赖“部分执行保留”的语义。
 
 ---
 
@@ -78,9 +95,9 @@
 
 | 维度 | Godis | Redis |
 |---|---|---|
-| 复制协议 | 自定义的 PSYNC 子集（replId + offset + backlog，**backlog 上限 10MB**） | PSYNC2，backlog 可配 |
+| 复制协议 | 自定义的 PSYNC 子集（replId + 绝对 offset + FIFO backlog，**上限 64MB**） | PSYNC2，backlog 可配 |
 | 同步方式 | 异步，主节点不等 ACK | 异步（可 WAIT 等待） |
-| `WAIT` 命令 | **无** | 有 |
+| `WAIT` 命令 | ✅ 有 | ✅ 有 |
 | 故障转移 | 集群 `replicaManager`：心跳超时 10s → **按 repl_offset 选最新副本** → Raft 切路由 | Sentinel / Cluster 选主 |
 | 防脑裂 | `cluster-fencing-timeout` 写屏障（可选） | 依赖 quorum/epoch |
 | 从节点只读 | 有（READONLY） | 有 |
@@ -107,7 +124,7 @@
 |---|---|---|
 | `maxclients` | 生效（accept 时拒绝） | 生效 |
 | `maxmemory` | 基于 `runtime.MemStats.HeapAlloc`，**偏保守**，RSS 可能远高于阈值 | 基于分配器精确统计 |
-| 淘汰策略 | **仅 noeviction**（超限拒绝写） | 8 种（LRU/LFU/random/ttl…） |
+| 淘汰策略 | noeviction / allkeys-lru / allkeys-random / volatile-lru / volatile-random / volatile-ttl | 8 种（LRU/LFU/random/ttl…） |
 | ACL | **无**（仅全局 `requirepass`） | 6.0+ 有 |
 | TLS | **无** | 6.0+ 有 |
 | Lua / EVAL | **无** | 有 |

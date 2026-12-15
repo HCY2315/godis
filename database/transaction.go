@@ -6,9 +6,11 @@
 package database
 
 import (
+	"strings"
+
+	"github.com/hdt3213/godis/aof"
 	"github.com/hdt3213/godis/interface/redis"
 	"github.com/hdt3213/godis/redis/protocol"
-	"strings"
 )
 
 // Watch —— 用途：WATCH 命令，记录这些键当前的版本号，供 EXEC 时校验是否被改动。
@@ -86,14 +88,32 @@ func execMulti(db *DB, conn redis.Connection) redis.Reply {
 	return db.ExecMulti(conn, conn.GetWatching(), cmdLines)
 }
 
+// cloneCmdLine 深拷贝一条命令，供事务提交后在异步 AOF/复制路径中使用。
+// 入队命令的底层切片属于连接缓冲区，不能在 ExecMulti 返回后继续引用。
+func cloneCmdLine(line CmdLine) CmdLine {
+	out := make(CmdLine, len(line))
+	for i, arg := range line {
+		b := make([]byte, len(arg))
+		copy(b, arg)
+		out[i] = b
+	}
+	return out
+}
+
 // ExecMulti executes multi commands transaction Atomically and Isolated
 func (db *DB) ExecMulti(conn redis.Connection, watching map[string]uint32, cmdLines []CmdLine) redis.Reply {
 	// prepare
 	writeKeys := make([]string, 0) // may contains duplicate
 	readKeys := make([]string, 0)
 	for _, cmdLine := range cmdLines {
+		if len(cmdLine) == 0 {
+			return protocol.MakeErrReply("ERR empty command in transaction")
+		}
 		cmdName := strings.ToLower(string(cmdLine[0]))
 		cmd := cmdTable[cmdName]
+		if cmd == nil || cmd.prepare == nil {
+			return protocol.MakeErrReply("ERR command '" + cmdName + "' cannot be used in MULTI")
+		}
 		prepare := cmd.prepare
 		write, read := prepare(cmdLine[1:])
 		writeKeys = append(writeKeys, write...)
@@ -109,15 +129,30 @@ func (db *DB) ExecMulti(conn redis.Connection, watching map[string]uint32, cmdLi
 	defer db.RWUnLocks(writeKeys, readKeys)
 
 	if isWatchingChanged(db, watching) { // watching keys changed, abort
-		return protocol.MakeEmptyMultiBulkReply()
+		return protocol.MakeNullMultiBulkReply()
+	}
+
+	// 事务内的 AOF/复制先写进内存缓冲，成功提交后作为一个 MULTI..EXEC 批次下发。
+	// 用当前 DB 的浅拷贝承载命令执行：共享同一份数据表/版本表，但 addAof 回调
+	// 被替换成写缓冲，避免影响并发执行的其它非事务命令。
+	txDB := *db
+	var txAof []CmdLine
+	if db.aofEnabled {
+		txDB.addAof = func(line CmdLine) {
+			txAof = append(txAof, cloneCmdLine(line))
+		}
+		txDB.addAofOwned = func(line CmdLine, lineBuf *[][]byte) {
+			txAof = append(txAof, cloneCmdLine(line))
+			aof.ReleaseLineBuf(lineBuf)
+		}
 	}
 	// execute
 	results := make([]redis.Reply, 0, len(cmdLines))
 	aborted := false
 	undoCmdLines := make([][]CmdLine, 0, len(cmdLines))
 	for _, cmdLine := range cmdLines {
-		undoCmdLines = append(undoCmdLines, db.GetUndoLogs(cmdLine))
-		result := db.execWithLock(cmdLine)
+		undoCmdLines = append(undoCmdLines, txDB.GetUndoLogs(cmdLine))
+		result := txDB.execWithLock(cmdLine)
 		if protocol.IsErrorReply(result) {
 			aborted = true
 			// don't rollback failed commands
@@ -128,6 +163,16 @@ func (db *DB) ExecMulti(conn redis.Connection, watching map[string]uint32, cmdLi
 	}
 	if !aborted { //success
 		db.addVersion(writeKeys...)
+		if db.aofEnabled && len(txAof) > 0 {
+			if db.addAofTx != nil {
+				db.addAofTx(txAof)
+			} else {
+				// 兼容手工构造的 DB（没有安装事务提交回调）
+				for _, line := range txAof {
+					db.addAof(line)
+				}
+			}
+		}
 		return protocol.MakeMultiRawReply(results)
 	}
 	// undo if aborted
@@ -138,9 +183,10 @@ func (db *DB) ExecMulti(conn redis.Connection, watching map[string]uint32, cmdLi
 			continue
 		}
 		for _, cmdLine := range curCmdLines {
-			db.execWithLock(cmdLine)
+			txDB.execWithLock(cmdLine)
 		}
 	}
+	// 回滚后净状态不变：丢弃缓冲，不向 AOF/复制流写任何中间命令或 undo 命令。
 	return protocol.MakeErrReply("EXECABORT Transaction discarded because of previous errors.")
 }
 

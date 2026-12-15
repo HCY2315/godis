@@ -24,12 +24,13 @@ Key Features:
 - AOF and AOF Rewrite
 - RDB read and write
 - Multi Database and `SELECT` command
-- Transaction is **Atomic** and Isolated. If any errors are encountered during execution, godis will rollback the executed commands
+- Transaction: `MULTI/EXEC/DISCARD/WATCH` are **Atomic** and Isolated. Runtime errors roll back already executed commands; successful transactions are written to AOF/replication as an atomic `MULTI ... EXEC` unit (crash-safe recovery).
 - Replication
 - Server-side Cluster which is transparent to client. You can connect to any node in the cluster to access all data in the cluster.
   - Cluster metadata management based on Raft. Support dynamic expansion, rebalancing and failover.
-  - `MSET`, `MSETNX`, `DEL`, `Rename`, `RenameNX` command is supported and atomically executed in cluster mode, allow over multi node.
-  - `MULTI` Commands Transaction is supported within slot in cluster mode
+  - `MSET`, `MSETNX`, `DEL`, `Rename`, `RenameNX` command is supported and atomically executed in cluster mode, allow over multi node (TCC + Raft decision).
+  - `MULTI/EXEC/DISCARD/WATCH` are supported **within the same slot** in cluster mode (use `{hashtag}` to co-locate keys). Keys spanning different slots return `CROSSSLOT`; arbitrary cross-slot transactions are not supported.
+  - Transaction support matrix: see [docs/vs-redis.md](./docs/vs-redis.md#4-事务语义最容易踩坑).
 
 If you could read Chinese, you can find more details in [My Blog](https://www.cnblogs.com/Finley/category/1598973.html).
 

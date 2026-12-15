@@ -193,8 +193,13 @@ func parseRDBBulkString(reader *bufio.Reader, ch chan<- *Payload) error {
 
 func parseArray(header []byte, reader *bufio.Reader, ch chan<- *Payload) error {
 	nStrs, err := strconv.ParseInt(string(header[1:]), 10, 64)
-	if err != nil || nStrs < 0 {
+	if err != nil || nStrs < -1 {
 		protocolError(ch, "illegal array header "+string(header[1:]))
+		return nil
+	} else if nStrs == -1 {
+		ch <- &Payload{
+			Data: protocol.MakeNullMultiBulkReply(),
+		}
 		return nil
 	} else if nStrs == 0 {
 		ch <- &Payload{

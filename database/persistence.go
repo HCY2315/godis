@@ -156,6 +156,11 @@ func (server *Server) bindPersister(persister *aof.Persister) {
 				server.persister.SaveCmdLine(dbIndex, line)
 			}
 		}
+		singleDB.addAofTx = func(lines []CmdLine) {
+			if server.persister != nil {
+				server.persister.SaveTransaction(dbIndex, lines)
+			}
+		}
 	}
 }
 

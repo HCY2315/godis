@@ -101,6 +101,13 @@ func (cluster *Cluster) Exec(c redis.Connection, cmdLine [][]byte) (result redis
 		return protocol.MakeErrReply("NOAUTH Authentication required")
 	}
 
+	// 连接处于 MULTI 事务中：除 EXEC/DISCARD/MULTI 外，普通命令只入队不路由/执行。
+	// 这里拦截后返回 QUEUED，真正校验 key 的 slot 与执行都在 EXEC 阶段完成。
+	if c != nil && c.InMultiState() &&
+		cmdName != "exec" && cmdName != "discard" && cmdName != "multi" {
+		return database.EnqueueCmd(c, cmdLine)
+	}
+
 	// ASKING：标记「下一条命令允许在尚未拥有该 slot 的节点执行」。
 	if cmdName == "asking" {
 		if len(cmdLine) != 1 {

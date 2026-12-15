@@ -492,20 +492,38 @@ func Cancel(key string)                          // 按 key 取消
 
 ---
 
-## 8. 事务：WATCH + 锁 + undo log
+## 8. 事务：WATCH + 锁 + undo log + 原子落盘
 
-`database/transaction.go`：
+`database/transaction.go`、`cluster/core/tx.go`：
+
+### 8.1 执行流程
 
 1. `MULTI` 后的命令只入队（`connection.queue`），不执行；
 2. `WATCH key` 记录当前 `versionMap[key]`；
 3. `EXEC` 时：
    - 收集所有命令的写/读 key，一次性 `RWLocks`；
-   - 校验 watched key 的版本是否变化，变了就放弃（返回空数组）；
-   - 逐条 `execWithLock`，同时记录每条命令的 `GetUndoLogs`（逆操作）；
-   - 中途失败 → **倒序重放 undo 命令**回滚，返回 `EXECABORT`；
-4. 每条写命令成功后 `addVersion(writeKeys...)`，让其它 WATCH 失效。
+   - 校验 watched key 的版本是否变化，变了返回 null multi bulk（`*-1`，兼容 go-redis `TxFailedErr`）；
+   - 使用 DB 浅拷贝 `txDB` 执行命令：共享同一份 data/ttl/version 表，但把
+     `addAof/addAofOwned` 替换为内存缓冲（深拷贝命令，避免引用连接缓冲区）；
+   - 中途失败 → **倒序重放 undo 命令**回滚，返回 `EXECABORT`，丢弃 AOF 缓冲；
+   - 全部成功 → `addVersion`，把缓冲作为一次事务提交交给 Persister；
+4. Persister 收到事务提交后编码为 `MULTI + cmds... + EXEC`，在同一批次写入 AOF、
+   并一次性交给复制 listener 进入 backlog。即使崩溃截断在事务中间，AOF 重放时
+   命令只会留在 MULTI 队列中，不会执行半个事务。
 
-> 注意：回滚依赖 undo 日志，进程崩溃时无法回滚；AOF 中也未以 MULTI/EXEC 包裹。
+### 8.2 集群同 slot 事务
+
+- 连接在 `MULTI` 状态下，`Cluster.Exec` 拦截普通命令并调用 `database.EnqueueCmd` 入队；
+- `EXEC` 时收集 WATCH key 与队列命令的读写 key：
+  - 出现多个 slot → `CROSSSLOT Keys in request don't hash to the same slot`；
+  - 同 slot 且在本地 → `cluster.db.ExecMulti` 本地执行；
+  - 代理模式且 slot 在远端 → 通过内部命令 `cluster.txexec` 把 `{dbIndex, watching, cmdLines}`
+    整体发给 owner 原子执行；`WATCH` 通过 `cluster.txwatch` 从 owner 读取版本号；
+  - 直连模式且 slot 在远端 → 返回 `MOVED`。
+- 跨 slot 的多键命令（`MSET/DEL/RENAME` 等）仍走 TCC + Raft 决定，不是通用事务。
+
+> 边界：回滚 undo 日志仍在内存；如果进程在事务执行过程中崩溃，未提交的缓冲不会写 AOF。
+> `appendfsync everysec` 仍可能丢最后约 1 秒已提交事务（AOF 协议本身的持久性窗口）。
 
 ---
 
