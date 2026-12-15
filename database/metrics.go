@@ -55,6 +55,7 @@ func (server *Server) updateMetrics() {
 	if server.persister != nil {
 		metrics.AOFEnabled.Set(1)
 		metrics.AOFSizeBytes.Set(server.persister.Size())
+		metrics.AOFBaseSizeBytes.Set(server.persister.BaseSize())
 	} else {
 		metrics.AOFEnabled.Set(0)
 		metrics.AOFSizeBytes.Set(0)

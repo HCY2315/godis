@@ -11,7 +11,8 @@
 
 ```ini
 # 最大内存（字节，0=不限制）
-maxmemory 4294967296
+# 支持字节数或单位：1gb / 1280mb / 64kb
+maxmemory 1280mb
 
 # 淘汰策略：
 #   noeviction（默认）—— 拒绝写命令

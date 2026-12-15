@@ -79,6 +79,18 @@ var (
 	AOFSizeBytes = Default.Gauge(
 		"godis_aof_size_bytes",
 		"Current append-only file size in bytes.")
+	AOFBaseSizeBytes = Default.Gauge(
+		"godis_aof_base_size_bytes",
+		"AOF size at last rewrite/startup, used as auto-rewrite baseline.")
+	AOFRewriteTotal = Default.Counter(
+		"godis_aof_rewrite_total",
+		"Total number of successful AOF rewrites.")
+	AOFRewriteFailuresTotal = Default.Counter(
+		"godis_aof_rewrite_failures_total",
+		"Total number of failed AOF rewrites.")
+	AOFRewriteInProgress = Default.Gauge(
+		"godis_aof_rewrite_in_progress",
+		"1 if an AOF rewrite is currently running.")
 )
 
 // 集群相关。

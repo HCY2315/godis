@@ -93,6 +93,9 @@ histogram_quantile(0.99,
 | `godis_memory_over_limit` | gauge | 1=已超 maxmemory（noeviction 下写被拒） |
 | `godis_evicted_keys_total` | counter | 因 maxmemory 策略被淘汰的 key 数 |
 | `godis_aof_enabled` / `godis_aof_size_bytes` | gauge | AOF 是否开启、文件大小 |
+| `godis_aof_base_size_bytes` | gauge | 上次重写/启动时的 AOF 基线大小 |
+| `godis_aof_rewrite_total` / `godis_aof_rewrite_failures_total` | counter | AOF 重写成功/失败次数 |
+| `godis_aof_rewrite_in_progress` | gauge | 1=正在重写 |
 
 ### 2.4 集群
 
@@ -117,6 +120,26 @@ histogram_quantile(0.99,
 `go_memstats_heap_inuse_bytes`、`go_memstats_next_gc_bytes`、`go_gc_cycles_total`。
 
 ---
+
+## 2.5 AOF 自动重写
+
+```conf
+# 当前 AOF >= max(min-size, base-size * (1 + percentage%)) 时自动重写
+auto-aof-rewrite-percentage 100
+auto-aof-rewrite-min-size 128mb
+```
+
+- `percentage 0` 关闭自动重写；
+- `base-size` 在启动/上次重写完成时更新；
+- 自动重写与手动 `BGREWRITEAOF`、`SAVE/BGSAVE`、复制全量快照串行执行；
+- 指标见上一节 `godis_aof_rewrite_*`。
+
+推荐告警：
+
+```promql
+increase(godis_aof_rewrite_failures_total[10m]) > 0
+godis_aof_size_bytes > 800 * 1024 * 1024
+```
 
 ## 2.6 Grafana 面板
 

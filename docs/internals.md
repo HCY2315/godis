@@ -164,7 +164,20 @@ ZADD 分配 96B/6 次 → 32B/3 次，P32 1.38M → 1.93M。
 实测：代理 SET P32 345k → **1.33M**，与直连 1.28–1.33M 持平；P1 141k → 255k。
 回滚开关：`cluster-disable-raw-relay yes`。
 
-### 2.7 AOF 命令池
+### 2.7 AOF 自动重写与容量保护
+
+- 配置：`auto-aof-rewrite-percentage`（默认 100，0 关闭）、
+  `auto-aof-rewrite-min-size`（默认 64mb，支持 128mb 等单位）；
+- 基线 `aofBaseSize` 在启动和每次重写完成后更新；
+- `Rewrite()` 用 `rewriting` 原子标记防止自动/手动并发；
+  `maintenance` 互斥锁串行化 AOF 重写、SAVE/BGSAVE、复制 RDB；
+- 自动重写失败/成功/进行中通过 `godis_aof_rewrite_*` 指标暴露；
+- 重写收尾修复：tmpFile 必须先 `Sync()` 再 `Close()`，之后才能 `rename`，
+  否则 fsync 失败且 rename 前没有落盘保证；
+- `maxmemory` 支持 `1280mb` 等大小单位；k3s 配置设为 1280mb
+  （容器 limit 2Gi，留出 Go 运行时与 AOF 缓冲余量）。
+
+### 2.8 AOF 命令池
 
 AOF 开启时每条写命令都要构造 `CmdLine`、入队、批量编码。优化后：
 
@@ -233,7 +246,20 @@ ZADD 分配 96B/6 次 → 32B/3 次，P32 1.38M → 1.93M。
 实测：代理 SET P32 345k → **1.33M**，与直连 1.28–1.33M 持平；P1 141k → 255k。
 回滚开关：`cluster-disable-raw-relay yes`。
 
-### 2.7 AOF 命令池
+### 2.7 AOF 自动重写与容量保护
+
+- 配置：`auto-aof-rewrite-percentage`（默认 100，0 关闭）、
+  `auto-aof-rewrite-min-size`（默认 64mb，支持 128mb 等单位）；
+- 基线 `aofBaseSize` 在启动和每次重写完成后更新；
+- `Rewrite()` 用 `rewriting` 原子标记防止自动/手动并发；
+  `maintenance` 互斥锁串行化 AOF 重写、SAVE/BGSAVE、复制 RDB；
+- 自动重写失败/成功/进行中通过 `godis_aof_rewrite_*` 指标暴露；
+- 重写收尾修复：tmpFile 必须先 `Sync()` 再 `Close()`，之后才能 `rename`，
+  否则 fsync 失败且 rename 前没有落盘保证；
+- `maxmemory` 支持 `1280mb` 等大小单位；k3s 配置设为 1280mb
+  （容器 limit 2Gi，留出 Go 运行时与 AOF 缓冲余量）。
+
+### 2.8 AOF 命令池
 
 AOF 开启时每条写命令都要构造 `CmdLine`、入队、批量编码。优化后：
 

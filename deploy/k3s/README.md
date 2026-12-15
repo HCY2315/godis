@@ -19,14 +19,14 @@ ENV CONFIG=/etc/godis/godis.conf
 EXPOSE 6379 9100
 ENTRYPOINT ["/godis"]
 DOCKER
-docker build -t godis:local /tmp/godis-image
+docker build -t godis:local-v3 /tmp/godis-image
 ```
 
 导入 k3s containerd（k3s 的 socket 属于 root，这里用 Docker 启一个临时
 root 容器执行 k3s 自带静态 ctr）：
 
 ```bash
-docker save godis:local -o /tmp/godis-image.tar
+docker save godis:local-v3 -o /tmp/godis-image.tar
 docker run --rm \
   -v /run/k3s:/run/k3s \
   -v /usr/local/bin/k3s:/k3s:ro \
@@ -60,7 +60,33 @@ kubectl -n godis rollout status deploy/godis
   否则 scratch 镜像的工作目录 `/` 会让 AOF 落在容器层，Pod 重建即丢数据）；
 - `/data` PVC（local-path）、单副本；
 - `strategy: Recreate`：避免新旧 Pod 同时挂同一个 RWO PVC；
-- CPU limit 8 / memory 2Gi。
+- CPU limit 8 / memory 2Gi；
+- 容量保护：`maxmemory 1280mb` + `maxmemory-policy noeviction`（留约 700MB 给 Go 运行时/AOF）；
+- AOF 自动重写：`auto-aof-rewrite-percentage 100`、`min-size 128mb`。
+
+### 自动重写验证
+
+用低阈值（1% / 64mb）实测：
+
+```text
+auto AOF rewrite triggered: size=206906663 base=185608903 min=67108864 percent=1
+206MB -> 97MB
+godis_aof_rewrite_total 1
+godis_aof_base_size_bytes 97138676
+```
+
+生产配置已恢复为 `100% / 128mb`。同时修复了重写收尾中
+「tmpFile 在 fsync 前被 Close」的问题，并串行化重写/SAVE/复制 RDB 维护操作。
+
+### 容量保护
+
+```conf
+maxmemory 1280mb
+maxmemory-policy noeviction
+```
+
+超过 `maxmemory` 后读继续、写返回 OOM 错误，不会直接把容器打到 OOMKill；
+`godis_maxmemory_bytes` / `godis_memory_over_limit` 可监控。
 
 ### 重要：CPU limit 会影响 Go 的 GOMAXPROCS
 

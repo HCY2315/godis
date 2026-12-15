@@ -7,16 +7,23 @@
 package aof
 
 import (
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"strconv"
+	"sync/atomic"
+	"time"
 
 	"github.com/hdt3213/godis/config"
 	"github.com/hdt3213/godis/lib/logger"
+	"github.com/hdt3213/godis/lib/metrics"
 	"github.com/hdt3213/godis/lib/utils"
 	"github.com/hdt3213/godis/redis/protocol"
 )
+
+// ErrRewriteInProgress —— 已有重写在执行。
+var ErrRewriteInProgress = errors.New("aof rewrite already in progress")
 
 // newRewriteHandler —— 用途：创建一个只用于重写的临时 Persister（绑定临时库）。
 func (persister *Persister) newRewriteHandler() *Persister {
@@ -34,18 +41,88 @@ type RewriteCtx struct {
 }
 
 // Rewrite —— 用途：完整执行一次 AOF 重写（开始→执行→结束）。
+// 同一 Persister 同时只允许一个重写（自动/手动共用）。
 func (persister *Persister) Rewrite() error {
+	persister.maintenance.Lock()
+	defer persister.maintenance.Unlock()
+	if persister.ctx != nil {
+		select {
+		case <-persister.ctx.Done():
+			return errors.New("persister closed")
+		default:
+		}
+	}
+	if !persister.rewriting.CompareAndSwap(false, true) {
+		return ErrRewriteInProgress
+	}
+	defer persister.rewriting.Store(false)
+	metrics.AOFRewriteInProgress.Set(1)
+	defer metrics.AOFRewriteInProgress.Set(0)
+
 	ctx, err := persister.StartRewrite()
 	if err != nil {
+		metrics.AOFRewriteFailuresTotal.Inc()
 		return err
 	}
 	err = persister.DoRewrite(ctx)
 	if err != nil {
+		metrics.AOFRewriteFailuresTotal.Inc()
 		return err
 	}
 
 	persister.FinishRewrite(ctx)
+	metrics.AOFRewriteTotal.Inc()
 	return nil
+}
+
+// shouldAutoRewrite —— 纯函数，便于单测。
+func shouldAutoRewrite(size, base, minSize int64, percentage int) bool {
+	if size <= 0 || minSize <= 0 || percentage <= 0 {
+		return false
+	}
+	if size < minSize {
+		return false
+	}
+	if base <= 0 {
+		return true
+	}
+	return size*100 >= base*int64(100+percentage)
+}
+
+// autoRewriteLoop —— 每秒检查一次，满足阈值时后台重写。
+func (persister *Persister) autoRewriteLoop() {
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-persister.ctx.Done():
+			return
+		case <-ticker.C:
+			persister.maybeAutoRewrite()
+		}
+	}
+}
+
+func (persister *Persister) maybeAutoRewrite() {
+	if persister.rewriting.Load() {
+		return
+	}
+	pct := persister.autoRewritePercentage
+	minSize := persister.autoRewriteMinSize
+	if pct <= 0 || minSize <= 0 {
+		return
+	}
+	size := persister.Size()
+	base := persister.BaseSize()
+	if !shouldAutoRewrite(size, base, minSize, pct) {
+		return
+	}
+	logger.Infof("auto AOF rewrite triggered: size=%d base=%d min=%d percent=%d", size, base, minSize, pct)
+	go func() {
+		if err := persister.Rewrite(); err != nil && !errors.Is(err, ErrRewriteInProgress) {
+			logger.Warn("auto AOF rewrite failed: ", err)
+		}
+	}()
 }
 
 // DoRewrite —— 用途：生成新 AOF。可选两种前缀：RDB 二进制前缀（更快加载）或 AOF 命令前缀。
@@ -110,7 +187,6 @@ func (persister *Persister) FinishRewrite(ctx *RewriteCtx) {
 		}
 		defer func() {
 			_ = src.Close()
-			_ = tmpFile.Close()
 		}()
 
 		_, err = src.Seek(ctx.fileSize, 0)
@@ -134,6 +210,8 @@ func (persister *Persister) FinishRewrite(ctx *RewriteCtx) {
 		return false
 	}()
 	if errOccurs {
+		_ = tmpFile.Close()
+		_ = os.Remove(tmpFile.Name())
 		return
 	}
 
@@ -146,6 +224,11 @@ func (persister *Persister) FinishRewrite(ctx *RewriteCtx) {
 	// 若缺少第 1 步，断电后可能出现「文件名已换、内容却是空的/截断的」AOF。
 	if err := tmpFile.Sync(); err != nil {
 		logger.Warn("fsync tmp aof failed: " + err.Error())
+	}
+	// 必须在 rename 前关闭 tmpFile；否则 Windows 上 rename 会失败，
+	// 同时也能让错误在切换正式 AOF 前暴露出来。
+	if err := tmpFile.Close(); err != nil {
+		logger.Warn("close tmp aof failed: " + err.Error())
 	}
 	_ = persister.aofFile.Close()
 	if err := os.Rename(tmpFile.Name(), persister.aofFilename); err != nil {
@@ -168,5 +251,8 @@ func (persister *Persister) FinishRewrite(ctx *RewriteCtx) {
 	_, err = persister.aofFile.Write(data)
 	if err != nil {
 		panic(err)
+	}
+	if info, statErr := persister.aofFile.Stat(); statErr == nil {
+		atomic.StoreInt64(&persister.aofBaseSize, info.Size())
 	}
 }

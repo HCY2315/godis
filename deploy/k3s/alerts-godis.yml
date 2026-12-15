@@ -55,3 +55,29 @@ groups:
         annotations:
           summary: "Godis 有未完成 TCC 决策"
           description: "检查参与者节点、Raft 状态和 tcc recovery 指标。"
+
+      - alert: GodisAofRewriteFailures
+        expr: increase(godis_aof_rewrite_failures_total[10m]) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Godis AOF 自动/手动重写失败"
+          description: "检查磁盘空间、权限和 logs 中的 rewrite/fsync 错误。"
+
+      - alert: GodisAofTooLarge
+        expr: godis_aof_size_bytes > 800 * 1024 * 1024
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Godis AOF 超过 800MB"
+          description: "检查自动重写是否开启、磁盘/PVC 容量和写入放大。"
+
+      - alert: GodisAofRewriteStuck
+        expr: godis_aof_rewrite_in_progress == 1
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Godis AOF 重写持续超过 10 分钟"
+          description: "检查磁盘 IO、AOF 大小和进程日志。"

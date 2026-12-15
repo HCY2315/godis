@@ -5,7 +5,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hdt3213/godis/config"
 	"github.com/hdt3213/godis/interface/database"
+	"github.com/hdt3213/godis/lib/utils"
+	"github.com/hdt3213/godis/redis/connection"
+	"github.com/hdt3213/godis/redis/protocol/asserts"
 )
 
 func putEvictTestKey(t *testing.T, server *Server, dbIndex int, key string, lastAccess int64, ttl time.Time) {
@@ -115,4 +119,23 @@ func TestGetEntityTouchesLastAccess(t *testing.T) {
 	if entity.LastAccess <= 1 {
 		t.Fatalf("LastAccess not refreshed: %d", entity.LastAccess)
 	}
+}
+
+// TestNoEvictionRejectsWrites 验证 maxmemory + noeviction 的写保护：
+// 超限后写命令返回 OOM，读命令仍然放行。
+func TestNoEvictionRejectsWrites(t *testing.T) {
+	old := config.Properties
+	defer func() { config.Properties = old }()
+	config.Properties = &config.ServerProperties{Databases: 1, MaxMemory: 1, MaxMemoryPolicy: "noeviction"}
+	s := NewStandaloneServer()
+	defer s.Close()
+	s.maxMemory = 1
+	s.maxMemoryPolicy = policyNoEviction
+	atomic.StoreInt32(&s.memoryOverLimit, 1)
+
+	conn := connection.NewFakeConn()
+	reply := s.Exec(conn, utils.ToCmdLine("SET", "k", "v"))
+	asserts.AssertErrReply(t, reply, "OOM command not allowed when used memory > 'maxmemory'")
+	reply = s.Exec(conn, utils.ToCmdLine("GET", "k"))
+	asserts.AssertNotError(t, reply)
 }

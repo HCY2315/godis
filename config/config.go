@@ -28,13 +28,13 @@ var (
  */
 type ServerProperties struct {
 	// —— 公共 / 网络 ——
-	RunID        string `cfg:"runid"`         // 每次启动都会变的实例 ID
-	Bind         string `cfg:"bind"`          // 监听地址
-	Port         int    `cfg:"port"`          // 监听端口
-	Dir          string `cfg:"dir"`           // 工作目录（持久化文件、tmp 都放这）
-	AnnounceHost string `cfg:"announce-host"` // 对外宣告地址（NAT 场景用）
-	MaxClients   int    `cfg:"maxclients"`    // 最大客户端数（超出后新连接会被拒绝）
-	MaxMemory    int64  `cfg:"maxmemory"`     // 最大内存（字节，0=不限制）
+	RunID        string `cfg:"runid"`                 // 每次启动都会变的实例 ID
+	Bind         string `cfg:"bind"`                  // 监听地址
+	Port         int    `cfg:"port"`                  // 监听端口
+	Dir          string `cfg:"dir"`                   // 工作目录（持久化文件、tmp 都放这）
+	AnnounceHost string `cfg:"announce-host"`         // 对外宣告地址（NAT 场景用）
+	MaxClients   int    `cfg:"maxclients"`            // 最大客户端数（超出后新连接会被拒绝）
+	MaxMemory    int64  `cfg:"maxmemory" size:"true"` // 最大内存（0=不限制，支持 1280mb/2gb）
 	// MaxMemoryPolicy 是内存超限时的策略：
 	//   noeviction（默认）—— 拒绝写命令，保证不丢数据；
 	//   allkeys-lru / allkeys-random —— 在所有 key 中淘汰；
@@ -72,6 +72,11 @@ type ServerProperties struct {
 	// —— 慢日志 ——
 	SlowLogSlowerThan int64 `cfg:"slowlog-log-slower-than"` // 超过多少微秒记为慢命令
 	SlowLogMaxLen     int   `cfg:"slowlog-max-len"`         // 慢日志最多保留多少条
+
+	// AOF 自动重写：当前大小 >= max(min-size, base-size * (1+percentage%)) 时触发。
+	// percentage=0 表示关闭自动重写（Redis 语义）。
+	AutoAofRewritePercentage int   `cfg:"auto-aof-rewrite-percentage"`
+	AutoAofRewriteMinSize    int64 `cfg:"auto-aof-rewrite-min-size" size:"true"`
 
 	// DisableRawRelay —— 关闭代理模式的原始字节转发（回退到类型化 client）。
 	// 默认 false；遇到极少数需要 Reply 具体类型的场景可打开作为回滚开关。
@@ -145,8 +150,34 @@ func init() {
 		RunID:      utils.RandString(40),
 		// 与 Redis 默认值一致：副本 ACK 超过 10s 视为不健康。
 		// 仅当 min-replicas-to-write > 0 时才参与判定。
-		MinReplicasMaxLag: 10,
+		MinReplicasMaxLag:        10,
+		AutoAofRewritePercentage: 100,
+		AutoAofRewriteMinSize:    64 << 20,
 	}
+}
+
+// parseSize —— 解析 1gb / 128mb / 64kb / 123 这类大小。
+// 仅对带 `size:"true"` tag 的字段生效，避免 maxclients 之类误用单位。
+func parseSize(value string) (int64, error) {
+	v := strings.ToLower(strings.TrimSpace(value))
+	multiplier := int64(1)
+	for _, suffix := range []struct {
+		s string
+		m int64
+	}{
+		{"tb", 1 << 40}, {"gb", 1 << 30}, {"mb", 1 << 20}, {"kb", 1 << 10}, {"b", 1},
+	} {
+		if strings.HasSuffix(v, suffix.s) {
+			v = strings.TrimSuffix(v, suffix.s)
+			multiplier = suffix.m
+			break
+		}
+	}
+	n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64)
+	if err != nil {
+		return 0, err
+	}
+	return n * multiplier, nil
 }
 
 // parse —— 用途：把配置文件的文本解析成 ServerProperties。
@@ -198,7 +229,13 @@ func parse(src io.Reader) *ServerProperties {
 					fieldVal.SetInt(intValue)
 				}
 			case reflect.Int64:
-				intValue, err := strconv.ParseInt(value, 10, 64)
+				var intValue int64
+				var err error
+				if field.Tag.Get("size") == "true" {
+					intValue, err = parseSize(value)
+				} else {
+					intValue, err = strconv.ParseInt(value, 10, 64)
+				}
 				if err == nil {
 					fieldVal.SetInt(intValue)
 				}
@@ -212,6 +249,14 @@ func parse(src io.Reader) *ServerProperties {
 				}
 			}
 		}
+	}
+	// parse 从零值结构体开始，absent 字段需要显式补默认值。
+	// 0 是 auto-aof-rewrite-percentage 的合法值（关闭），所以不能简单按零值判断。
+	if _, ok := rawMap["auto-aof-rewrite-percentage"]; !ok {
+		config.AutoAofRewritePercentage = 100
+	}
+	if _, ok := rawMap["auto-aof-rewrite-min-size"]; !ok {
+		config.AutoAofRewriteMinSize = 64 << 20
 	}
 	return config
 }

@@ -25,6 +25,8 @@ import (
 
 // GenerateRDB generates rdb file from aof file
 func (persister *Persister) GenerateRDB(rdbFilename string) error {
+	persister.maintenance.Lock()
+	defer persister.maintenance.Unlock()
 	ctx, err := persister.startGenerateRDB(nil, nil)
 	if err != nil {
 		return err
@@ -48,6 +50,8 @@ func (persister *Persister) GenerateRDB(rdbFilename string) error {
 // parameter listener would receive following updates of rdb
 // parameter hook allows you to do something during aof pausing
 func (persister *Persister) GenerateRDBForReplication(rdbFilename string, listener Listener, hook func()) error {
+	persister.maintenance.Lock()
+	defer persister.maintenance.Unlock()
 	ctx, err := persister.startGenerateRDB(listener, hook)
 	if err != nil {
 		return err

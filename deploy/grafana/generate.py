@@ -241,6 +241,37 @@ panels = [
         ],
         desc="淘汰速率与当前是否超 maxmemory（noeviction 下超限会拒绝写入）。",
     ),
+    timeseries(
+        16,
+        "AOF size",
+        0, 48, 12, 8,
+        [
+            target(f"max(godis_aof_size_bytes{{{INSTANCE}}})", "size"),
+            target(f"max(godis_aof_base_size_bytes{{{INSTANCE}}})", "base size"),
+        ],
+        unit="bytes",
+        desc="当前 AOF 大小与自动重写基线（base size）。",
+    ),
+    timeseries(
+        17,
+        "AOF rewrites",
+        12, 48, 12, 8,
+        [
+            target(
+                f"sum(rate(godis_aof_rewrite_total{{{INSTANCE}}}[5m]))",
+                "rewrites/s",
+            ),
+            target(
+                f"sum(rate(godis_aof_rewrite_failures_total{{{INSTANCE}}}[5m]))",
+                "failures/s",
+            ),
+            target(
+                f"max(godis_aof_rewrite_in_progress{{{INSTANCE}}})",
+                "in progress",
+            ),
+        ],
+        desc="AOF 自动/手动重写速率、失败率和是否进行中。",
+    ),
 ]
 
 dashboard = {

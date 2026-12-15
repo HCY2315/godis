@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	rdb "github.com/hdt3213/rdb/core"
@@ -141,6 +142,15 @@ type Persister struct {
 	buffer []CmdLine
 	// writeBuf —— 复用的 RESP 字节缓冲，批量写 AOF 时避免逐条分配
 	writeBuf []byte
+	// aofBaseSize —— 上次重写/启动时的 AOF 大小，用于自动重写阈值（原子读写）。
+	aofBaseSize int64
+	// rewriting —— 防止自动/手动重写并发执行（用于自动重写检查和指标）。
+	rewriting atomic.Bool
+	// maintenance —— 串行化 AOF 重写、RDB 生成、复制全量快照等维护操作。
+	maintenance sync.Mutex
+	// 自动重写阈值在构造时固化，避免后台协程读取可变的全局配置。
+	autoRewritePercentage int
+	autoRewriteMinSize    int64
 }
 
 // Size 返回当前 AOF 文件大小（字节）；文件不可用时返回 0。
@@ -154,6 +164,11 @@ func (persister *Persister) Size() int64 {
 		return 0
 	}
 	return info.Size()
+}
+
+// BaseSize —— 上次重写/启动时的 AOF 大小。
+func (persister *Persister) BaseSize() int64 {
+	return atomic.LoadInt64(&persister.aofBaseSize)
 }
 
 // NewPersister —— 用途：创建一个 AOF 持久化器，是启用 AOF 的入口。
@@ -175,6 +190,10 @@ func NewPersister(db database.DBEngine, filename string, load bool, fsync string
 	persister.db = db
 	persister.tmpDBMaker = tmpDBMaker
 	persister.currentDB = 0
+	if config.Properties != nil {
+		persister.autoRewritePercentage = config.Properties.AutoAofRewritePercentage
+		persister.autoRewriteMinSize = config.Properties.AutoAofRewriteMinSize
+	}
 	// 【加载阶段】重放已有 AOF：把文件里的命令逐条 db.Exec 一遍，恢复全部数据
 	if load {
 		persister.LoadAof(0)
@@ -185,6 +204,9 @@ func NewPersister(db database.DBEngine, filename string, load bool, fsync string
 		return nil, err
 	}
 	persister.aofFile = aofFile
+	if info, statErr := aofFile.Stat(); statErr == nil {
+		atomic.StoreInt64(&persister.aofBaseSize, info.Size())
+	}
 	persister.aofChan = make(chan payload, aofQueueSize) // 写命令的异步队列
 	persister.aofFinished = make(chan struct{})
 	persister.listeners = make(map[Listener]struct{})
@@ -198,6 +220,10 @@ func NewPersister(db database.DBEngine, filename string, load bool, fsync string
 	// fsync every second if needed
 	if persister.aofFsync == FsyncEverySec {
 		persister.fsyncEverySecond()
+	}
+	// 仅主服务（load=true）启动自动重写；复制临时 persister 不启动。
+	if load {
+		go persister.autoRewriteLoop()
 	}
 	return persister, nil
 }
@@ -415,6 +441,13 @@ func (persister *Persister) Close() {
 	if persister == nil {
 		return
 	}
+	// 先取消自动重写/fsync 协程，再等待正在进行的维护操作结束，
+	// 避免 Close 与 Rewrite 同时关闭/使用 aofFile。
+	if persister.cancel != nil {
+		persister.cancel()
+	}
+	persister.maintenance.Lock()
+	defer persister.maintenance.Unlock()
 	if persister.aofFile != nil {
 		close(persister.aofChan)
 		<-persister.aofFinished // wait for aof finished
@@ -423,7 +456,6 @@ func (persister *Persister) Close() {
 			logger.Warn(err)
 		}
 	}
-	persister.cancel()
 }
 
 // fsyncEverySecond —— 用途：everysec 策略的定时器，每秒 fsync 一次。

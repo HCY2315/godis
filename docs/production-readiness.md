@@ -18,7 +18,8 @@
 | 复制 | 全量 + 增量（backlog 10MB）、`WAIT` | `cluster/replication` |
 | 集群 | 3 主 3 从、Raft 元数据、slot 迁移、MOVED/ASK | `docs/cluster-ops.md` |
 | 跨 slot 原子 | TCC + Raft 决策日志，失败可恢复 | `docs/reliability.md` |
-| 内存保护 | `maxmemory` + noeviction/LRU/random/TTL | `docs/maxmemory.md` |
+| 内存保护 | `maxmemory` + noeviction/LRU/random/TTL，支持 `1280mb` 单位 | `docs/maxmemory.md` |
+| AOF 运维 | 自动重写阈值、base-size 指标、重写并发保护 | `docs/monitoring.md` |
 | 可观测 | Prometheus 指标、慢日志、Grafana 面板 | `docs/monitoring.md` |
 | 工程质量 | CI（build/vet/race/test/e2e/混沌）、真实客户端 e2e | `scripts/ci.sh` |
 | 网络层 | std / gnet 双实现，pipeline 已修复 | `docs/internals.md` §2.2 |
