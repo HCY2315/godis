@@ -128,190 +128,6 @@ type masterStatus struct {
 	fullSyncing int
 }
 
-// bgSaveForReplication —— 用途：后台生成 RDB 并发送给等待中的 slave（不阻塞主线程）。
-func (server *Server) bgSaveForReplication() {
-	go func() {
-		defer func() {
-			if e := recover(); e != nil {
-				logger.Errorf("panic: %v", e)
-			}
-		}()
-		if err := server.saveForReplication(); err != nil {
-			logger.Errorf("save for replication error: %v", err)
-		}
-	}()
-
-}
-
-// saveForReplication does bg-save and send rdb to waiting slaves
-func (server *Server) saveForReplication() error {
-	// 必须放在工作目录的 tmp 下：AOF 重写会在 config.GetTmpDir() 生成临时文件，
-	// 再用 os.Rename 改名为这里的目标文件。如果这里用系统 /tmp（tmpfs），
-	// 而数据盘在另一个文件系统，rename 会返回 EXDEV，复制直接失败。
-	rdbFile, err := ioutil.TempFile(config.GetTmpDir(), "*.rdb")
-	if err != nil {
-		return fmt.Errorf("create temp rdb failed: %v", err)
-	}
-	rdbFilename := rdbFile.Name()
-	_ = rdbFile.Close() // 只是占一个临时文件名，GenerateRDBForReplication 会原子 rename 覆盖
-	server.masterStatus.mu.Lock()
-	server.masterStatus.bgSaveState = bgSaveRunning
-	server.masterStatus.rdbFilename = rdbFilename // todo: can reuse config.Properties.RDBFilename?
-	aofListener := &replAofListener{
-		mdb:     server,
-		backlog: server.masterStatus.backlog,
-	}
-	server.masterStatus.aofListener = aofListener
-	server.masterStatus.mu.Unlock()
-
-	err = server.persister.GenerateRDBForReplication(rdbFilename, aofListener, nil)
-	if err != nil {
-		return err
-	}
-	aofListener.readyToSend.Set(true)
-
-	// change bgSaveState and get waitSlaves for sending
-	waitSlaves := make(map[*slaveClient]struct{})
-	server.masterStatus.mu.Lock()
-	server.masterStatus.bgSaveState = bgSaveFinish
-	for slave := range server.masterStatus.waitSlaves {
-		waitSlaves[slave] = struct{}{}
-	}
-	server.masterStatus.waitSlaves = nil
-	server.masterStatus.mu.Unlock()
-
-	// send rdb to waiting slaves
-	for slave := range waitSlaves {
-		err = server.masterFullReSyncWithSlave(slave)
-		if err != nil {
-			server.removeSlave(slave)
-			logger.Errorf("masterFullReSyncWithSlave error: %v", err)
-			continue
-		}
-	}
-	server.notifyReplicationSender()
-	return nil
-}
-
-func (server *Server) rewriteRDB() error {
-	// 必须放在工作目录的 tmp 下：AOF 重写会在 config.GetTmpDir() 生成临时文件，
-	// 再用 os.Rename 改名为这里的目标文件。如果这里用系统 /tmp（tmpfs），
-	// 而数据盘在另一个文件系统，rename 会返回 EXDEV，复制直接失败。
-	rdbFile, err := ioutil.TempFile(config.GetTmpDir(), "*.rdb")
-	if err != nil {
-		return fmt.Errorf("create temp rdb failed: %v", err)
-	}
-	rdbFilename := rdbFile.Name()
-	_ = rdbFile.Close() // 只用于占临时文件名
-
-	server.masterStatus.mu.RLock()
-	oldListener := server.masterStatus.aofListener
-	server.masterStatus.mu.RUnlock()
-
-	newBacklog := &replBacklog{}
-	aofListener := &replAofListener{
-		backlog: newBacklog,
-		mdb:     server,
-	}
-	hook := func() {
-		// 调用方（startGenerateRDB）已持有 pausingAof，这里拿 masterStatus.mu
-		// 与 writeBatch 的加锁顺序一致。
-		server.masterStatus.mu.Lock()
-		defer server.masterStatus.mu.Unlock()
-		// 关键：backlog 的 offset 必须是「绝对且单调」的。
-		// 原实现只设了 beginOffset，currentOffset 从 0 开始，导致：
-		//   - 副本 PSYNC 传回的绝对 offset 无法命中 isValidOffset；
-		//   - INFO master_repl_offset 归零；
-		//   - 每次副本重连都退化成全量同步。
-		offset := server.masterStatus.backlog.currentOffset
-		newBacklog.beginOffset = offset
-		newBacklog.currentOffset = offset
-	}
-	err = server.persister.GenerateRDBForReplication(rdbFilename, aofListener, hook)
-	if err != nil {
-		// startGenerateRDB 已经把 aofListener 注册进去了，失败时要清理。
-		server.persister.ReplaceListener(aofListener, nil, nil)
-		return err
-	}
-	// 在 pausingAof 临界区内原子替换 listener 与 backlog。
-	// 不能先锁 masterStatus.mu 再调 RemoveListener：那会和 writeBatch
-	// （pausingAof -> Callback -> masterStatus.mu）形成 ABBA 死锁。
-	server.persister.ReplaceListener(oldListener, aofListener, func() {
-		server.masterStatus.mu.Lock()
-		server.masterStatus.rdbFilename = rdbFilename
-		server.masterStatus.backlog = newBacklog
-		server.masterStatus.aofListener = aofListener
-		aofListener.readyToSend.Set(true)
-		server.masterStatus.mu.Unlock()
-	})
-	server.notifyReplicationSender()
-	return nil
-}
-
-// masterFullReSyncWithSlave send replication header, rdb file and all backlogs to slave
-func (server *Server) masterFullReSyncWithSlave(slave *slaveClient) error {
-	server.masterStatus.mu.RLock()
-	replId := server.masterStatus.replId
-	beginOffset := server.masterStatus.backlog.beginOffset
-	rdbFilename := server.masterStatus.rdbFilename
-	server.masterStatus.mu.RUnlock()
-
-	setConnWriteDeadline(slave.conn, replFullSyncWriteTimeout)
-	defer setConnWriteDeadline(slave.conn, 0)
-
-	// write replication header
-	header := "+FULLRESYNC " + replId + " " +
-		strconv.FormatInt(beginOffset, 10) + protocol.CRLF
-	_, err := slave.conn.Write([]byte(header))
-	if err != nil {
-		return fmt.Errorf("write replication header to slave failed: %v", err)
-	}
-	// send rdb
-	rdbFile, err := os.Open(rdbFilename)
-	if err != nil {
-		return fmt.Errorf("open rdb file %s for replication error: %v", rdbFilename, err)
-	}
-	defer rdbFile.Close()
-	server.masterStatus.mu.Lock()
-	slave.state = slaveStateSendingRDB
-	server.masterStatus.mu.Unlock()
-	rdbInfo, err := os.Stat(rdbFilename)
-	if err != nil {
-		return fmt.Errorf("stat rdb file %s error: %v", rdbFilename, err)
-	}
-	rdbSize := rdbInfo.Size()
-	rdbHeader := "$" + strconv.FormatInt(rdbSize, 10) + protocol.CRLF
-	_, err = slave.conn.Write([]byte(rdbHeader))
-	if err != nil {
-		return fmt.Errorf("write rdb header to slave failed: %v", err)
-	}
-	_, err = io.Copy(slave.conn, rdbFile)
-	if err != nil {
-		return fmt.Errorf("write rdb file to slave failed: %v", err)
-	}
-
-	// send backlog
-	server.masterStatus.mu.RLock()
-	backlog, currentOffset := server.masterStatus.backlog.getSnapshot()
-	server.masterStatus.mu.RUnlock()
-	_, err = slave.conn.Write(backlog)
-	if err != nil {
-		return fmt.Errorf("full resync write backlog to slave failed: %v", err)
-	}
-	// 关键：副本在收到 FULLRESYNC/RDB 之前不会发送任何命令，
-	// 因此不能指望「处理下一条命令时顺带 Flush」。
-	// 不在这里显式 Flush，数据会一直留在带缓冲的输出里，双方互相等待（死锁）。
-	if f, ok := slave.conn.(interface{ Flush() error }); ok {
-		if err := f.Flush(); err != nil {
-			return fmt.Errorf("flush full resync payload to slave failed: %v", err)
-		}
-	}
-
-	// set slave as online
-	server.setSlaveOnline(slave, currentOffset)
-	return nil
-}
-
 var cannotPartialSync = errors.New("cannot do partial sync")
 
 func (server *Server) masterTryPartialSyncWithSlave(slave *slaveClient, replId string, slaveOffset int64) error {
@@ -629,7 +445,11 @@ func (server *Server) sendFullResyncToSlave(slave *slaveClient, rdbFilename stri
 // 用拷贝生成新切片而不是原地 reslice：正在发送/部分同步的旧切片仍指向旧数组，
 // 不会被后续 append 覆盖。
 func (server *Server) trimBacklog() {
-	if server.masterStatus == nil {
+	server.trimBacklogTo(maxBacklogSize)
+}
+
+func (server *Server) trimBacklogTo(maxSize int) {
+	if server.masterStatus == nil || maxSize < 0 {
 		return
 	}
 	server.masterStatus.mu.Lock()
@@ -638,11 +458,11 @@ func (server *Server) trimBacklog() {
 		return
 	}
 	backlog := server.masterStatus.backlog
-	if backlog == nil || len(backlog.buf) <= maxBacklogSize {
+	if backlog == nil || len(backlog.buf) <= maxSize {
 		return
 	}
-	excess := len(backlog.buf) - maxBacklogSize
-	newBuf := make([]byte, maxBacklogSize)
+	excess := len(backlog.buf) - maxSize
+	newBuf := make([]byte, maxSize)
 	copy(newBuf, backlog.buf[excess:])
 	backlog.buf = newBuf
 	backlog.beginOffset += int64(excess)
@@ -757,28 +577,6 @@ func (server *Server) masterCron() {
 	}
 }
 
-// checkBacklogRewrite 每秒检查 backlog 是否超过阈值，超了就后台重写。
-// 独立于 10s 的 masterCron：高写入速率下 10s 内 backlog 可以涨到数百 MB，
-// 更频繁的检查能把内存峰值压下来。
-func (server *Server) checkBacklogRewrite() {
-	if server.masterStatus == nil {
-		return
-	}
-	server.masterStatus.mu.Lock()
-	if len(server.masterStatus.backlog.buf) <= maxBacklogSize || server.masterStatus.rewriting.Get() {
-		server.masterStatus.mu.Unlock()
-		return
-	}
-	server.masterStatus.rewriting.Set(true)
-	server.masterStatus.mu.Unlock()
-	go func() {
-		defer server.masterStatus.rewriting.Set(false)
-		if err := server.rewriteRDB(); err != nil {
-			logger.Errorf("rewrite error: %v", err)
-		}
-	}()
-}
-
 // replAofListener —— 命名含义：复制用的 AOF 监听器，实现 aof.Listener。
 // 用途：每当命令写入 AOF，就把命令同时追加进 backlog 并推送给 slave，
 // 这样“落盘”和“主从同步”走同一条命令流，保证顺序一致。
@@ -857,6 +655,7 @@ func (server *Server) stopMaster() {
 	}
 
 	// clean master status
+	server.masterStatus.aofListener = nil
 	_ = os.Remove(server.masterStatus.rdbFilename)
 	server.masterStatus.rdbFilename = ""
 	server.masterStatus.replId = ""

@@ -199,7 +199,7 @@ func TestReplicationMasterSide(t *testing.T) {
 	asserts.AssertBulkReply(t, resp, "c")
 }
 
-func TestReplicationMasterRewriteRDB(t *testing.T) {
+func TestReplicationMasterFullSyncSnapshot(t *testing.T) {
 	tmpDir, err := ioutil.TempDir("", "godis")
 	if err != nil {
 		t.Error(err)
@@ -229,11 +229,6 @@ func TestReplicationMasterRewriteRDB(t *testing.T) {
 	asserts.AssertNotError(t, resp)
 	time.Sleep(time.Millisecond * 100) // wait write aof
 
-	err = master.rewriteRDB()
-	if err != nil {
-		t.Error(err)
-		return
-	}
 	resp = master.Exec(masterConn, utils.ToCmdLine("SET", "c", "c"))
 	asserts.AssertNotError(t, resp)
 	time.Sleep(time.Millisecond * 100) // wait write aof
@@ -335,96 +330,38 @@ func TestReplicationMasterRewriteRDB(t *testing.T) {
 	asserts.AssertBulkReply(t, resp, "d")
 }
 
-// TestRewriteRDBKeepsOffset 验证复制 backlog 重写后 offset 保持绝对单调，
-// 且副本用最新 offset 重连仍能走增量同步（CONTINUE），不会退化为全量同步。
-func TestRewriteRDBKeepsOffset(t *testing.T) {
-	tmpDir, err := ioutil.TempDir("", "godis-rewrite-repl")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer os.RemoveAll(tmpDir)
-	aofFilename := path.Join(tmpDir, "a.aof")
-	config.Properties = &config.ServerProperties{
-		Databases:      16,
-		AppendOnly:     true,
-		AppendFilename: aofFilename,
-		AppendFsync:    aof.FsyncNo,
-	}
+// TestTrimBacklogKeepsOffsets 验证 backlog FIFO 裁剪：beginOffset 推进、currentOffset 不变、
+// 保留字节正确，且旧快照切片不会被后续裁剪覆盖（copy-on-trim）。
+func TestTrimBacklogKeepsOffsets(t *testing.T) {
 	master := mockServer()
-	aofHandler, err := NewPersister(master, aofFilename, true, aof.FsyncNo)
-	if err != nil {
-		t.Fatal(err)
-	}
-	master.bindPersister(aofHandler)
-	defer aofHandler.Close()
+	master.masterStatus.mu.Lock()
+	backlog := master.masterStatus.backlog
+	backlog.beginOffset = 100
+	backlog.currentOffset = 100 + 10
+	backlog.buf = []byte("abcdefghij")
+	master.masterStatus.mu.Unlock()
+	oldSnapshot := backlog.buf
 
-	conn := connection.NewFakeConn()
-	asserts.AssertNotError(t, master.Exec(conn, utils.ToCmdLine("SET", "a", "a")))
-
-	replConn := connection.NewFakeConn()
-	master.Exec(replConn, utils.ToCmdLine("psync", "?", "-1"))
-	masterChan := parser.ParseStream(replConn)
-	if p := <-masterChan; p.Err != nil {
-		t.Fatal(p.Err)
-	}
-	if p := <-masterChan; p.Err != nil { // rdb
-		t.Fatal(p.Err)
-	}
-
-	deadline := time.Now().Add(3 * time.Second)
-	for {
-		master.masterStatus.mu.RLock()
-		online := len(master.masterStatus.onlineSlaves)
-		master.masterStatus.mu.RUnlock()
-		if online > 0 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("slave not online")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-
-	asserts.AssertNotError(t, master.Exec(connection.NewFakeConn(), utils.ToCmdLine("SET", "b", "b")))
-	for master.currentReplOffset() == 0 {
-		if time.Now().After(deadline) {
-			t.Fatal("backlog did not receive write")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	oldOffset := master.currentReplOffset()
-
-	if err := master.rewriteRDB(); err != nil {
-		t.Fatalf("rewriteRDB: %v", err)
-	}
-	newOffset := master.currentReplOffset()
-	if newOffset < oldOffset {
-		t.Fatalf("offset went backwards after rewrite: old=%d new=%d", oldOffset, newOffset)
-	}
-	if err := master.Exec(connection.NewFakeConn(), utils.ToCmdLine("SET", "c", "c")); err == nil {
-		// Exec returns a reply; just trigger listener synchronously is not guaranteed
-	}
-	deadline = time.Now().Add(3 * time.Second)
-	for master.currentReplOffset() <= newOffset {
-		if time.Now().After(deadline) {
-			t.Fatal("backlog did not continue increasing after rewrite")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-
-	// 用当前偏移重连：应返回 CONTINUE，而不是 FULLRESYNC。
+	master.trimBacklogTo(4)
 	master.masterStatus.mu.RLock()
-	replId := master.masterStatus.replId
+	begin := backlog.beginOffset
+	current := backlog.currentOffset
+	buf := append([]byte(nil), backlog.buf...)
 	master.masterStatus.mu.RUnlock()
-	replConn2 := connection.NewFakeConn()
-	master.Exec(replConn2, utils.ToCmdLine("psync", replId, strconv.FormatInt(master.currentReplOffset(), 10)))
-	stream2 := parser.ParseStream(replConn2)
-	p := <-stream2
-	if p.Err != nil {
-		t.Fatal(p.Err)
+	if begin != 106 || current != 110 {
+		t.Fatalf("offsets after trim: begin=%d current=%d", begin, current)
 	}
-	status, ok := p.Data.(*protocol.StatusReply)
-	if !ok || !strings.HasPrefix(status.Status, "CONTINUE") {
-		t.Fatalf("expect CONTINUE, got %s", string(p.Data.ToBytes()))
+	if string(buf) != "ghij" {
+		t.Fatalf("trimmed buf = %q, want ghij", string(buf))
+	}
+	if string(oldSnapshot) != "abcdefghij" {
+		t.Fatalf("old snapshot mutated: %q", string(oldSnapshot))
+	}
+	if !backlog.isValidOffset(108) || backlog.isValidOffset(105) || backlog.isValidOffset(111) {
+		t.Fatal("isValidOffset window incorrect after trim")
+	}
+	// 正好等于 currentOffset 仍应允许增量同步（空 backlog）。
+	if !backlog.isValidOffset(110) {
+		t.Fatal("offset == currentOffset should be valid for partial sync")
 	}
 }
