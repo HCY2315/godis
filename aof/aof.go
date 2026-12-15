@@ -252,6 +252,24 @@ func (persister *Persister) RemoveListener(listener Listener) {
 	delete(persister.listeners, listener)
 }
 
+// rawAppender 是支持直接追加原始复制流字节的 listener（如主节点心跳 ping）。
+type rawAppender interface {
+	AppendRaw(raw []byte)
+}
+
+// AppendRawToListeners 在暂停 AOF 写的临界区内把原始字节追加给所有 listener。
+// 复制心跳必须走这里：如果直接改 masterStatus.backlog，backlog 重写期间
+// 新 listener 的 backlog 会漏掉这段字节，导致新旧流 offset 错位。
+func (persister *Persister) AppendRawToListeners(raw []byte) {
+	persister.pausingAof.Lock()
+	defer persister.pausingAof.Unlock()
+	for listener := range persister.listeners {
+		if a, ok := listener.(rawAppender); ok {
+			a.AppendRaw(raw)
+		}
+	}
+}
+
 // ReplaceListener 在暂停 AOF 写的临界区内替换 listener，并执行 hook。
 //
 // 为什么需要这个原子操作：

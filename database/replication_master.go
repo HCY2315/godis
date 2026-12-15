@@ -603,12 +603,16 @@ func (server *Server) masterCron() {
 		server.masterStatus.mu.Unlock()
 		return
 	}
-	if server.masterStatus.bgSaveState == bgSaveFinish {
-		server.masterStatus.backlog.appendBytes(pingBytes)
-	}
+	sendPing := server.masterStatus.bgSaveState == bgSaveFinish
 	server.masterStatus.mu.Unlock()
-	// 仅通知发送协程去写网络；masterCron 自身不能阻塞在慢副本上。
-	server.notifyReplicationSender()
+	if sendPing && server.persister != nil {
+		// 心跳必须经 listener 走 pausingAof 临界区追加，保证 backlog 重写期间
+		// 新旧两份 backlog 字节完全一致；否则 offset 错位会让副本流解析失败。
+		server.persister.AppendRawToListeners(pingBytes)
+	} else {
+		// 仅通知发送协程去写网络；masterCron 自身不能阻塞在慢副本上。
+		server.notifyReplicationSender()
+	}
 }
 
 // checkBacklogRewrite 每秒检查 backlog 是否超过阈值，超了就后台重写。
@@ -655,6 +659,18 @@ func (listener *replAofListener) Callback(cmdLines []CmdLine) {
 	server.masterStatus.mu.Unlock()
 	// listener could receive updates generated during rdb saving in progress
 	// Do not send updates to slave before rdb saving is finished
+	if listener.readyToSend.Get() {
+		server.notifyReplicationSender()
+	}
+}
+
+// AppendRaw 把原始字节（心跳 ping）追加到该 listener 的 backlog。
+// 调用方（Persister.AppendRawToListeners）已持有 pausingAof。
+func (listener *replAofListener) AppendRaw(raw []byte) {
+	server := listener.mdb
+	server.masterStatus.mu.Lock()
+	listener.backlog.appendBytes(raw)
+	server.masterStatus.mu.Unlock()
 	if listener.readyToSend.Get() {
 		server.notifyReplicationSender()
 	}
