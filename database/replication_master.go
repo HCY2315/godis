@@ -117,6 +117,8 @@ type masterStatus struct {
 	// 复制发送绝对不能放在 AOF 写盘协程里：慢副本会把网络写阻塞，
 	// 进而卡住 AOF 队列并让整个主节点不可写。
 	replSendCh chan struct{}
+	// senderOnce 懒启动发送协程：测试里手工构造的 Server 没有走 NewStandaloneServer。
+	senderOnce sync.Once
 }
 
 // bgSaveForReplication —— 用途：后台生成 RDB 并发送给等待中的 slave（不阻塞主线程）。
@@ -373,6 +375,9 @@ func (server *Server) notifyReplicationSender() {
 	if server.masterStatus == nil || server.masterStatus.replSendCh == nil {
 		return
 	}
+	server.masterStatus.senderOnce.Do(func() {
+		go server.replicationSender()
+	})
 	select {
 	case server.masterStatus.replSendCh <- struct{}{}:
 	default:

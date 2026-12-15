@@ -150,7 +150,6 @@ func NewStandaloneServer() *Server {
 
 	// 后台协程的统一退出信号；复制发送协程也依赖它。
 	server.closeChan = make(chan struct{})
-	go server.replicationSender()
 	// 内存保护：配置了 maxmemory 才启动采样协程（noeviction：超限后拒绝写）
 	if config.Properties.MaxMemory > 0 {
 		go server.memoryCron()
