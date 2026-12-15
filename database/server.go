@@ -643,12 +643,12 @@ func (server *Server) startReplCron() {
 			case <-metricsTicker.C:
 				mdb.updateMetrics()
 			case <-ackTicker.C:
-				if mdb.slaveStatus == nil {
-					continue
+				if mdb.slaveStatus != nil {
+					if err := mdb.slaveStatus.sendAck2Master(); err != nil {
+						logger.Error("send replication ack failed: " + err.Error())
+					}
 				}
-				if err := mdb.slaveStatus.sendAck2Master(); err != nil {
-					logger.Error("send replication ack failed: " + err.Error())
-				}
+				mdb.checkBacklogRewrite()
 			}
 		}
 	}(server)

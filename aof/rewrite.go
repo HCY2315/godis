@@ -43,6 +43,17 @@ type RewriteCtx struct {
 // Rewrite —— 用途：完整执行一次 AOF 重写（开始→执行→结束）。
 // 同一 Persister 同时只允许一个重写（自动/手动共用）。
 func (persister *Persister) Rewrite() error {
+	if !persister.rewriting.CompareAndSwap(false, true) {
+		return ErrRewriteInProgress
+	}
+	return persister.rewriteReserved()
+}
+
+// rewriteReserved 执行重写；调用前必须已经用 CAS 占住 rewriting 标记。
+// 标记必须在等 maintenance 锁之前就占住，否则自动重写协程会在等待期间
+// 每秒重复触发并堆积 goroutine（压测日志中出现多个 base=0 的触发）。
+func (persister *Persister) rewriteReserved() error {
+	defer persister.rewriting.Store(false)
 	persister.maintenance.Lock()
 	defer persister.maintenance.Unlock()
 	if persister.ctx != nil {
@@ -52,10 +63,6 @@ func (persister *Persister) Rewrite() error {
 		default:
 		}
 	}
-	if !persister.rewriting.CompareAndSwap(false, true) {
-		return ErrRewriteInProgress
-	}
-	defer persister.rewriting.Store(false)
 	metrics.AOFRewriteInProgress.Set(1)
 	defer metrics.AOFRewriteInProgress.Set(0)
 
@@ -104,9 +111,6 @@ func (persister *Persister) autoRewriteLoop() {
 }
 
 func (persister *Persister) maybeAutoRewrite() {
-	if persister.rewriting.Load() {
-		return
-	}
 	pct := persister.autoRewritePercentage
 	minSize := persister.autoRewriteMinSize
 	if pct <= 0 || minSize <= 0 {
@@ -117,9 +121,13 @@ func (persister *Persister) maybeAutoRewrite() {
 	if !shouldAutoRewrite(size, base, minSize, pct) {
 		return
 	}
+	// 先占 rewriting 标记再起协程：等 maintenance 锁期间不会每秒重复触发。
+	if !persister.rewriting.CompareAndSwap(false, true) {
+		return
+	}
 	logger.Infof("auto AOF rewrite triggered: size=%d base=%d min=%d percent=%d", size, base, minSize, pct)
 	go func() {
-		if err := persister.Rewrite(); err != nil && !errors.Is(err, ErrRewriteInProgress) {
+		if err := persister.rewriteReserved(); err != nil && !errors.Is(err, ErrRewriteInProgress) {
 			logger.Warn("auto AOF rewrite failed: ", err)
 		}
 	}()

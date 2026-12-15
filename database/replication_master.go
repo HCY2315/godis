@@ -596,20 +596,31 @@ func (server *Server) masterCron() {
 	if server.masterStatus.bgSaveState == bgSaveFinish {
 		server.masterStatus.backlog.appendBytes(pingBytes)
 	}
-	backlogSize := len(server.masterStatus.backlog.buf)
 	server.masterStatus.mu.Unlock()
 	// 仅通知发送协程去写网络；masterCron 自身不能阻塞在慢副本上。
 	server.notifyReplicationSender()
-	if backlogSize > maxBacklogSize && !server.masterStatus.rewriting.Get() {
-		go func() {
-			server.masterStatus.rewriting.Set(true)
-			defer server.masterStatus.rewriting.Set(false)
-			if err := server.rewriteRDB(); err != nil {
-				server.masterStatus.rewriting.Set(false)
-				logger.Errorf("rewrite error: %v", err)
-			}
-		}()
+}
+
+// checkBacklogRewrite 每秒检查 backlog 是否超过阈值，超了就后台重写。
+// 独立于 10s 的 masterCron：高写入速率下 10s 内 backlog 可以涨到数百 MB，
+// 更频繁的检查能把内存峰值压下来。
+func (server *Server) checkBacklogRewrite() {
+	if server.masterStatus == nil {
+		return
 	}
+	server.masterStatus.mu.Lock()
+	if len(server.masterStatus.backlog.buf) <= maxBacklogSize || server.masterStatus.rewriting.Get() {
+		server.masterStatus.mu.Unlock()
+		return
+	}
+	server.masterStatus.rewriting.Set(true)
+	server.masterStatus.mu.Unlock()
+	go func() {
+		defer server.masterStatus.rewriting.Set(false)
+		if err := server.rewriteRDB(); err != nil {
+			logger.Errorf("rewrite error: %v", err)
+		}
+	}()
 }
 
 // replAofListener —— 命名含义：复制用的 AOF 监听器，实现 aof.Listener。
