@@ -130,41 +130,55 @@ func (repl *slaveStatus) close() error {
 	return nil
 }
 
-// setupMaster connects to master and starts full sync
+// setupMaster connects to master and starts full sync.
+// 连接/握手失败不改变角色也不清空 master 配置：保持 slave 身份，退避后重试，
+// 避免 master 短暂不可达时副本静默变成独立 master 造成数据分叉。
 func (server *Server) setupMaster() {
 	defer func() {
 		if err := recover(); err != nil {
 			logger.Error(err)
 		}
 	}()
-	var configVersion int32
-	ctx, cancel := context.WithCancel(context.Background())
-	server.slaveStatus.mutex.Lock()
-	server.slaveStatus.ctx = ctx
-	server.slaveStatus.cancel = cancel
-	configVersion = server.slaveStatus.configVersion
-	server.slaveStatus.mutex.Unlock()
-	isFullReSync, err := server.connectWithMaster(configVersion)
-	if err != nil {
-		// connect failed, abort master
-		logger.Error(err)
-		server.slaveOfNone()
-		return
-	}
-	if isFullReSync {
-		err = server.loadMasterRDB(configVersion)
-		if err != nil {
-			// load failed, abort master
-			logger.Error(err)
-			server.slaveOfNone()
+	for {
+		server.slaveStatus.mutex.Lock()
+		configVersion := server.slaveStatus.configVersion
+		ctx, cancel := context.WithCancel(context.Background())
+		server.slaveStatus.ctx = ctx
+		server.slaveStatus.cancel = cancel
+		server.slaveStatus.mutex.Unlock()
+
+		isFullReSync, err := server.connectWithMaster(configVersion)
+		if err == nil && isFullReSync {
+			err = server.loadMasterRDB(configVersion)
+		}
+		if err == nil {
+			err = server.receiveAOF(ctx, configVersion)
+		}
+
+		// 清理本次连接的上下文与连接；configVersion 变化说明 SLAVEOF 已切走。
+		server.slaveStatus.mutex.Lock()
+		changed := server.slaveStatus.configVersion != configVersion
+		cancel()
+		if server.slaveStatus.masterConn != nil {
+			_ = server.slaveStatus.masterConn.Close()
+		}
+		server.slaveStatus.masterConn = nil
+		server.slaveStatus.masterChan = nil
+		server.slaveStatus.ctx = context.Background()
+		server.slaveStatus.cancel = nil
+		server.slaveStatus.lastRecvTime = time.Now()
+		server.slaveStatus.mutex.Unlock()
+		if changed || err == nil {
 			return
 		}
-	}
-	err = server.receiveAOF(ctx, configVersion)
-	if err != nil {
-		// full sync failed, abort
 		logger.Error(err)
-		return
+		time.Sleep(time.Second)
+		server.slaveStatus.mutex.Lock()
+		changed = server.slaveStatus.configVersion != configVersion
+		server.slaveStatus.mutex.Unlock()
+		if changed {
+			return
+		}
 	}
 }
 
@@ -178,9 +192,14 @@ func (server *Server) connectWithMaster(configVersion int32) (bool, error) {
 	// 建连加超时，避免 master 不可达时握手一直阻塞
 	conn, err := net.DialTimeout("tcp", addr, masterDialTimeout)
 	if err != nil {
-		server.slaveOfNone() // abort
 		return false, errors.New("connect master failed " + err.Error())
 	}
+	connected := false
+	defer func() {
+		if !connected {
+			_ = conn.Close()
+		}
+	}()
 	masterChan := parser.ParseStream(conn)
 
 	// ping
@@ -200,8 +219,7 @@ func (server *Server) connectWithMaster(configVersion int32) (bool, error) {
 			!strings.HasPrefix(reply.Error(), "NOPERM") &&
 			!strings.HasPrefix(reply.Error(), "ERR operation not permitted") {
 			logger.Error("Error reply to PING from master: " + string(reply.ToBytes()))
-			server.slaveOfNone() // abort
-			return false, nil
+			return false, errors.New("error reply to PING: " + string(reply.ToBytes()))
 		}
 	}
 
@@ -210,16 +228,16 @@ func (server *Server) connectWithMaster(configVersion int32) (bool, error) {
 		req := protocol.MakeMultiBulkReply(cmdLine)
 		_, err := conn.Write(req.ToBytes())
 		if err != nil {
-			server.slaveOfNone() // abort
 			return errors.New("send failed " + err.Error())
 		}
 		resp := <-masterChan
+		if resp == nil {
+			return errors.New("read response failed: channel closed")
+		}
 		if resp.Err != nil {
-			server.slaveOfNone() // abort
 			return errors.New("read response failed: " + resp.Err.Error())
 		}
 		if !protocol.IsOKReply(resp.Data) {
-			server.slaveOfNone() // abort
 			return errors.New("unexpected auth response: " + string(resp.Data.ToBytes()))
 		}
 		return nil
@@ -273,6 +291,7 @@ func (server *Server) connectWithMaster(configVersion int32) (bool, error) {
 	server.slaveStatus.masterConn = conn
 	server.slaveStatus.masterChan = masterChan
 	server.slaveStatus.lastRecvTime = time.Now()
+	connected = true
 	return server.psyncHandshake()
 }
 
@@ -331,25 +350,26 @@ func (server *Server) parsePsyncHandshake() (bool, error) {
 	return isFullReSync, nil
 }
 
-func makeRdbLoader(upgradeAof bool) (*Server, string, error) {
+func makeRdbLoader(upgradeAof bool) (*Server, string, *aof.Persister, error) {
 	rdbLoader := MakeAuxiliaryServer()
 	if !upgradeAof {
-		return rdbLoader, "", nil
+		return rdbLoader, "", nil, nil
 	}
 	// make aof handler to generate new aof file during loading rdb
 	// 与 AOF 目标文件放在同一文件系统（工作目录/tmp），
 	// 否则 os.Rename 跨设备会返回 EXDEV，导致全量同步失败。
 	newAofFile, err := ioutil.TempFile(config.GetTmpDir(), "*.aof")
 	if err != nil {
-		return nil, "", fmt.Errorf("create temp rdb failed: %v", err)
+		return nil, "", nil, fmt.Errorf("create temp rdb failed: %v", err)
 	}
 	newAofFilename := newAofFile.Name()
+	_ = newAofFile.Close()
 	aofHandler, err := NewPersister(rdbLoader, newAofFilename, false, aof.FsyncNo)
 	if err != nil {
-		return nil, "", err
+		return nil, "", nil, err
 	}
 	rdbLoader.bindPersister(aofHandler)
-	return rdbLoader, newAofFilename, nil
+	return rdbLoader, newAofFilename, aofHandler, nil
 }
 
 // loadMasterRDB downloads rdb after handshake has been done
@@ -366,12 +386,20 @@ func (server *Server) loadMasterRDB(configVersion int32) error {
 	logger.Info(fmt.Sprintf("receive %d bytes of rdb from master", len(rdbReply.Arg)))
 	rdbDec := rdb.NewDecoder(bytes.NewReader(rdbReply.Arg))
 
-	rdbLoader, newAofFilename, err := makeRdbLoader(config.Properties.AppendOnly)
+	rdbLoader, newAofFilename, loaderAof, err := makeRdbLoader(config.Properties.AppendOnly)
 	if err != nil {
 		return err
 	}
 	err = rdbLoader.LoadRDB(rdbDec)
+	// 必须关闭临时 persister：它异步写 RDB 对应的 AOF，不 Close 会在 rename 之后
+	// 继续向同一个 inode 写，且 goroutine/fd 泄漏。
+	if loaderAof != nil {
+		loaderAof.Close()
+	}
 	if err != nil {
+		if newAofFilename != "" {
+			_ = os.Remove(newAofFilename)
+		}
 		return errors.New("dump rdb failed: " + err.Error())
 	}
 
@@ -398,6 +426,8 @@ func (server *Server) loadMasterRDB(configVersion int32) error {
 			return err
 		}
 		server.bindPersister(persister)
+		// load=false 避免重复重放已从 RDB 加载的数据，但自动重写必须重新启用。
+		persister.StartAutoRewrite()
 	}
 
 	return nil
@@ -442,7 +472,12 @@ func (server *Server) receiveAOF(ctx context.Context, configVersion int32) error
 
 func (server *Server) slaveCron() {
 	repl := server.slaveStatus
+	if repl.masterHost == "" {
+		return
+	}
 	if repl.masterConn == nil {
+		// 连接已断开（setupMaster 正在后台重试时会竞争，这里兜底触发重连）。
+		_ = server.reconnectWithMaster()
 		return
 	}
 

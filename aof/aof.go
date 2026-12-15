@@ -155,6 +155,7 @@ type Persister struct {
 	// 自动重写阈值在构造时固化，避免后台协程读取可变的全局配置。
 	autoRewritePercentage int
 	autoRewriteMinSize    int64
+	autoRewriteOnce       sync.Once
 }
 
 // Size 返回当前 AOF 文件大小（字节）；文件不可用时返回 0。
@@ -225,11 +226,23 @@ func NewPersister(db database.DBEngine, filename string, load bool, fsync string
 	if persister.aofFsync == FsyncEverySec {
 		persister.fsyncEverySecond()
 	}
-	// 仅主服务（load=true）启动自动重写；复制临时 persister 不启动。
+	// 主服务启动时直接开启自动重写；从节点全量同步后新建的 persister
+	// 需要显式调用 StartAutoRewrite（load=false 是为了避免重复重放 RDB 数据）。
 	if load {
-		go persister.autoRewriteLoop()
+		persister.StartAutoRewrite()
 	}
 	return persister, nil
+}
+
+// StartAutoRewrite 启动后台自动重写检查（幂等）。
+// 供主从全量同步后重建 persister 时调用：若不启动，从节点的 AOF 会无限增长。
+func (persister *Persister) StartAutoRewrite() {
+	persister.autoRewriteOnce.Do(func() {
+		if persister.autoRewritePercentage <= 0 || persister.autoRewriteMinSize <= 0 {
+			return
+		}
+		go persister.autoRewriteLoop()
+	})
 }
 
 // RemoveListener removes a listener from aof handler, so we can close the listener
