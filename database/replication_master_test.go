@@ -290,7 +290,28 @@ func TestReplicationMasterRewriteRDB(t *testing.T) {
 	asserts.AssertBulkReply(t, resp, "a")
 	resp = slave.Exec(slaveConn, utils.ToCmdLine("get", "b"))
 	asserts.AssertBulkReply(t, resp, "b")
+	// 新全量同步语义：RDB 快照之后的写命令（c）应当已经包含在快照里，
+	// 而不是在全量同步后再从 backlog 重放一遍（避免非幂等命令重复执行）。
+	resp = slave.Exec(slaveConn, utils.ToCmdLine("get", "c"))
+	asserts.AssertBulkReply(t, resp, "c")
 
+	// 等全量同步完成（副本上线）后再写 d，验证后续增量流。
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		master.masterStatus.mu.RLock()
+		online := len(master.masterStatus.onlineSlaves)
+		master.masterStatus.mu.RUnlock()
+		if online > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("slave not online after full resync")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	resp = master.Exec(masterConn, utils.ToCmdLine("SET", "d", "d"))
+	asserts.AssertNotError(t, resp)
+	time.Sleep(time.Millisecond * 100)
 	master.masterCron()
 	for {
 		payload := <-masterChan
@@ -310,8 +331,8 @@ func TestReplicationMasterRewriteRDB(t *testing.T) {
 			break
 		}
 	}
-	resp = slave.Exec(slaveConn, utils.ToCmdLine("get", "c"))
-	asserts.AssertBulkReply(t, resp, "c")
+	resp = slave.Exec(slaveConn, utils.ToCmdLine("get", "d"))
+	asserts.AssertBulkReply(t, resp, "d")
 }
 
 // TestRewriteRDBKeepsOffset 验证复制 backlog 重写后 offset 保持绝对单调，
