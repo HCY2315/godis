@@ -135,10 +135,14 @@ func (server *Server) bindPersister(persister *aof.Persister) {
 	// bind SaveCmdLine
 	for _, db := range server.dbSet {
 		singleDB := db.Load().(*DB)
+		dbIndex := singleDB.index
 		singleDB.aofEnabled = true
+		// 注意：闭包只捕获 dbIndex，不能捕获 singleDB/oldDB。
+		// 否则 FLUSHDB 替换 DB 后，新 DB 继承的回调仍引用旧 DB，
+		// 旧 DB 的整个数据表无法被 GC（压测中表现为空库仍占 160MB+）。
 		singleDB.addAofOwned = func(line CmdLine, lineBuf *[][]byte) {
 			if server.persister != nil {
-				server.persister.SaveCmdLineOwned(singleDB.index, line, lineBuf)
+				server.persister.SaveCmdLineOwned(dbIndex, line, lineBuf)
 			} else if lineBuf != nil {
 				aof.ReleaseLineBuf(lineBuf)
 			}
@@ -149,7 +153,7 @@ func (server *Server) bindPersister(persister *aof.Persister) {
 			// 原实现用 config.Properties.AppendOnly 判断，导致「集群模式自动启用 persister
 			// 但 appendonly=no」时写入既不落 AOF、也不进 backlog，复制形同虚设。
 			if server.persister != nil {
-				server.persister.SaveCmdLine(singleDB.index, line)
+				server.persister.SaveCmdLine(dbIndex, line)
 			}
 		}
 	}
