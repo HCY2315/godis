@@ -138,4 +138,24 @@ func TestNoEvictionRejectsWrites(t *testing.T) {
 	asserts.AssertErrReply(t, reply, "OOM command not allowed when used memory > 'maxmemory'")
 	reply = s.Exec(conn, utils.ToCmdLine("GET", "k"))
 	asserts.AssertNotError(t, reply)
+	// 清理命令必须放行，否则 noeviction 超限后无法自救。
+	reply = s.Exec(conn, utils.ToCmdLine("DEL", "k"))
+	asserts.AssertNotError(t, reply)
+	reply = s.Exec(conn, utils.ToCmdLine("EXPIRE", "k", "10"))
+	asserts.AssertNotError(t, reply)
+}
+
+func TestDenyOOMClassification(t *testing.T) {
+	cases := map[string]bool{
+		"set": true, "hset": true, "lpush": true, "sadd": true, "zadd": true,
+		"vadd": true, "incr": true,
+		"del": false, "hdel": false, "srem": false, "zrem": false,
+		"expire": false, "persist": false, "lpop": false, "get": false,
+		"flushdb": false, "flushall": false,
+	}
+	for name, want := range cases {
+		if got := IsDenyOOMCommand(name); got != want {
+			t.Errorf("IsDenyOOMCommand(%q)=%v want %v", name, got, want)
+		}
+	}
 }

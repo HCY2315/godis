@@ -221,7 +221,7 @@ func (server *Server) Exec(c redis.Connection, cmdLine [][]byte) (result redis.R
 	// 内存保护：
 	//   - noeviction：超过 maxmemory 时拒绝写命令，但放行读命令；
 	//   - allkeys-*/volatile-*：写路径主动触发一小批淘汰，不拒绝写入。
-	if atomic.LoadInt32(&server.memoryOverLimit) == 1 && IsWriteCommand(cmdName) {
+	if atomic.LoadInt32(&server.memoryOverLimit) == 1 && IsDenyOOMCommand(cmdName) {
 		if server.maxMemoryPolicy == policyNoEviction {
 			metrics.WriteRejectedTotal.With("oom").Inc()
 			return protocol.MakeErrReply("OOM command not allowed when used memory > 'maxmemory'")
@@ -483,10 +483,17 @@ func (server *Server) ExecMulti(conn redis.Connection, watching map[string]uint3
 	// maxmemory：noeviction 时事务里的写命令同样拒绝；淘汰策略则触发淘汰。
 	if atomic.LoadInt32(&server.memoryOverLimit) == 1 {
 		for _, cmdLine := range cmdLines {
-			if len(cmdLine) == 0 || !IsDataWriteCommand(string(cmdLine[0])) {
+			if len(cmdLine) == 0 {
+				continue
+			}
+			name := string(cmdLine[0])
+			if !IsDataWriteCommand(name) {
 				continue
 			}
 			if server.maxMemoryPolicy == policyNoEviction {
+				if !IsDenyOOMCommand(name) {
+					continue // DEL/EXPIRE 等清理命令放行
+				}
 				metrics.WriteRejectedTotal.With("oom").Inc()
 				return protocol.MakeErrReply("OOM command not allowed when used memory > 'maxmemory'")
 			}

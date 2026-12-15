@@ -37,6 +37,9 @@ maxmemory-policy allkeys-lru
 | `volatile-*` | 只淘汰带 TTL 的 key | 无 TTL 的 key 永不淘汰 | 混合负载 |
 
 读命令永远放行（即使超限），保证监控/查询可用。
+`noeviction` 超限时按 `denyoom` 命令标志拒绝写入：`SET/HSET/LPUSH/VADD` 等会被拒绝，
+但 `DEL/HDEL/SREM/ZREM/EXPIRE/PERSIST/FLUSHDB` 等清理命令仍然允许，避免超限后无法自救。
+超限期间 background 每 1 秒做一次 GC 复核，删除 key 后可以恢复写入。
 
 ---
 

@@ -150,6 +150,30 @@ func IsWriteCommand(name string) bool {
 	return cmd.flags&flagReadOnly == 0
 }
 
+// IsDenyOOMCommand 判断命令在 maxmemory + noeviction 下是否应被拒绝。
+// 与 Redis 一致：只有带 denyoom 标志的命令（SET/HSET/LPUSH/...）被拒绝；
+// DEL/HDEL/SREM/LPOP/EXPIRE/PERSIST 等清理命令仍然允许，否则超限后无法自救。
+func IsDenyOOMCommand(name string) bool {
+	name = strings.ToLower(name)
+	cmd := cmdTable[name]
+	if cmd == nil {
+		return false
+	}
+	if cmd.extra == nil {
+		// 特殊命令（flushall/flushdb 等）不拒绝；没有元信息的普通写命令保守拒绝。
+		if cmd.flags&flagSpecial != 0 {
+			return false
+		}
+		return cmd.flags&flagReadOnly == 0
+	}
+	for _, sign := range cmd.extra.signs {
+		if sign == redisFlagDenyOOM {
+			return true
+		}
+	}
+	return false
+}
+
 // IsDataWriteCommand 判断命令是否「真的会修改数据」。
 //
 // 与 IsWriteCommand 的差别：

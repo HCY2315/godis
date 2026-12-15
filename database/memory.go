@@ -28,6 +28,7 @@ func (server *Server) memoryCron() {
 	var m runtime.MemStats
 	over := false        // 上一轮是否处于超限状态（用于减少日志噪音）
 	loggedEvict := false // 本轮内存压力是否已经打印过“开始淘汰”
+	var lastGC time.Time
 	for {
 		select {
 		case <-server.closeChan:
@@ -38,6 +39,15 @@ func (server *Server) memoryCron() {
 			}
 			runtime.ReadMemStats(&m)
 			used := int64(m.HeapAlloc)
+			// 超限时先做一次受节流的 GC 复核：HeapAlloc 含垃圾，
+			// 且 noeviction 下 DEL/EXPIRE 释放引用后需要 GC 才能看到内存下降，
+			// 否则会一直误判 OOM，无法恢复写。
+			if used > server.maxMemory && time.Since(lastGC) >= time.Second {
+				runtime.GC()
+				runtime.ReadMemStats(&m)
+				used = int64(m.HeapAlloc)
+				lastGC = time.Now()
+			}
 			if used <= server.maxMemory {
 				if over {
 					logger.Info("used memory back below maxmemory, resume write commands")
