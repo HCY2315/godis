@@ -121,6 +121,11 @@ type masterStatus struct {
 	replSendCh chan struct{}
 	// senderOnce 懒启动发送协程：测试里手工构造的 Server 没有走 NewStandaloneServer。
 	senderOnce sync.Once
+	// fullSyncMu 串行化全量同步的 RDB 生成（只在副本首次/掉队太远时触发）。
+	fullSyncMu sync.Mutex
+	// fullSyncing > 0 表示正在生成/发送全量 RDB，期间暂停裁剪 backlog，
+	// 保证本次快照 offset 之后的命令不会被裁掉。
+	fullSyncing int
 }
 
 // bgSaveForReplication —— 用途：后台生成 RDB 并发送给等待中的 slave（不阻塞主线程）。
@@ -465,47 +470,182 @@ func (server *Server) execPSync(c redis.Connection, args [][]byte) redis.Reply {
 		return protocol.MakeErrReply("ERR value is not an integer or out of range")
 	}
 	server.masterStatus.mu.Lock()
-	defer server.masterStatus.mu.Unlock()
 	slave := server.masterStatus.slaveMap[c]
 	if slave == nil {
-		slave = &slaveClient{
-			conn: c,
-		}
+		slave = &slaveClient{conn: c}
 		c.SetSlave()
 		server.masterStatus.slaveMap[c] = slave
 	}
-	if server.masterStatus.bgSaveState == bgSaveIdle {
-		slave.state = slaveStateWaitSaveEnd
-		server.masterStatus.waitSlaves[slave] = struct{}{}
-		server.bgSaveForReplication()
-	} else if server.masterStatus.bgSaveState == bgSaveRunning {
-		slave.state = slaveStateWaitSaveEnd
-		server.masterStatus.waitSlaves[slave] = struct{}{}
-	} else if server.masterStatus.bgSaveState == bgSaveFinish {
-		go func() {
-			defer func() {
-				if e := recover(); e != nil {
-					logger.Errorf("panic: %v", e)
-				}
-			}()
-			err := server.masterTryPartialSyncWithSlave(slave, replId, replOffset)
-			if err == nil {
-				return
-			}
-			if err != cannotPartialSync {
-				server.removeSlave(slave)
-				logger.Errorf("masterTryPartialSyncWithSlave error: %v", err)
-				return
-			}
-			// assert err == cannotPartialSync
-			if err := server.masterFullReSyncWithSlave(slave); err != nil {
-				server.removeSlave(slave)
-				logger.Errorf("masterFullReSyncWithSlave error: %v", err)
-				return
-			}
-		}()
-	}
+	server.masterStatus.mu.Unlock()
+
+	go func() {
+		// 先尝试增量续传；失败再按需生成一份新 RDB 做全量同步。
+		err := server.masterTryPartialSyncWithSlave(slave, replId, replOffset)
+		if err == nil {
+			return
+		}
+		if err != cannotPartialSync {
+			server.removeSlave(slave)
+			logger.Errorf("masterTryPartialSyncWithSlave error: %v", err)
+			return
+		}
+		if err := server.masterFullSyncWithSlave(slave); err != nil {
+			server.removeSlave(slave)
+			logger.Errorf("masterFullSyncWithSlave error: %v", err)
+		}
+	}()
 	return &protocol.NoReply{}
+}
+
+// ensureReplicationListener 首次建立复制时注册全局 AOF listener。
+// 之后 backlog 一直存在（按 maxBacklogSize 裁剪），不再因为 backlog 超限
+// 周期性重建 RDB；只有副本要求全量同步时才生成 RDB。
+func (server *Server) ensureReplicationListener() error {
+	server.masterStatus.mu.RLock()
+	existing := server.masterStatus.aofListener
+	server.masterStatus.mu.RUnlock()
+	if existing != nil {
+		return nil
+	}
+	if server.persister == nil {
+		return errors.New("persister not initialized")
+	}
+	listener := &replAofListener{
+		mdb:     server,
+		backlog: server.masterStatus.backlog,
+	}
+	listener.readyToSend.Set(true)
+	server.persister.ReplaceListener(nil, listener, func() {
+		server.masterStatus.mu.Lock()
+		if server.masterStatus.aofListener == nil {
+			server.masterStatus.aofListener = listener
+		}
+		server.masterStatus.mu.Unlock()
+	})
+	return nil
+}
+
+// generateReplicationRDB 生成一份与当前 backlog offset 对齐的 RDB 快照。
+// hook 在 AOF 暂停窗口内记录 startOffset：RDB 对应此刻的数据状态，
+// 之后 backlog 中 startOffset 起的字节就是副本需要补发的写命令。
+func (server *Server) generateReplicationRDB() (string, int64, error) {
+	tmpFile, err := ioutil.TempFile(config.GetTmpDir(), "*.rdb")
+	if err != nil {
+		return "", 0, fmt.Errorf("create temp rdb failed: %v", err)
+	}
+	rdbFilename := tmpFile.Name()
+	_ = tmpFile.Close()
+	var startOffset int64
+	hook := func() {
+		server.masterStatus.mu.Lock()
+		startOffset = server.masterStatus.backlog.currentOffset
+		server.masterStatus.mu.Unlock()
+	}
+	if err := server.persister.GenerateRDBForReplication(rdbFilename, nil, hook); err != nil {
+		_ = os.Remove(rdbFilename)
+		return "", 0, err
+	}
+	return rdbFilename, startOffset, nil
+}
+
+// masterFullSyncWithSlave 为单个副本生成并发送 RDB + 从快照 offset 起的 backlog。
+// 用 fullSyncMu 串行化，避免并发全量同步同时 dump AOF 拖垮主节点。
+func (server *Server) masterFullSyncWithSlave(slave *slaveClient) error {
+	server.masterStatus.fullSyncMu.Lock()
+	defer server.masterStatus.fullSyncMu.Unlock()
+	if err := server.ensureReplicationListener(); err != nil {
+		return err
+	}
+	server.masterStatus.mu.Lock()
+	server.masterStatus.fullSyncing++
+	server.masterStatus.mu.Unlock()
+	defer func() {
+		server.masterStatus.mu.Lock()
+		server.masterStatus.fullSyncing--
+		server.masterStatus.mu.Unlock()
+	}()
+
+	rdbFilename, startOffset, err := server.generateReplicationRDB()
+	if err != nil {
+		return err
+	}
+	defer os.Remove(rdbFilename)
+	return server.sendFullResyncToSlave(slave, rdbFilename, startOffset)
+}
+
+// sendFullResyncToSlave 发送 FULLRESYNC 头、RDB、以及 startOffset 之后的 backlog。
+func (server *Server) sendFullResyncToSlave(slave *slaveClient, rdbFilename string, startOffset int64) error {
+	server.masterStatus.mu.RLock()
+	replId := server.masterStatus.replId
+	server.masterStatus.mu.RUnlock()
+
+	setConnWriteDeadline(slave.conn, replFullSyncWriteTimeout)
+	defer setConnWriteDeadline(slave.conn, 0)
+
+	header := "+FULLRESYNC " + replId + " " + strconv.FormatInt(startOffset, 10) + protocol.CRLF
+	if _, err := slave.conn.Write([]byte(header)); err != nil {
+		return fmt.Errorf("write replication header to slave failed: %v", err)
+	}
+	rdbFile, err := os.Open(rdbFilename)
+	if err != nil {
+		return fmt.Errorf("open rdb file %s for replication error: %v", rdbFilename, err)
+	}
+	defer rdbFile.Close()
+	rdbInfo, err := os.Stat(rdbFilename)
+	if err != nil {
+		return fmt.Errorf("stat rdb file %s error: %v", rdbFilename, err)
+	}
+	rdbHeader := "$" + strconv.FormatInt(rdbInfo.Size(), 10) + protocol.CRLF
+	if _, err := slave.conn.Write([]byte(rdbHeader)); err != nil {
+		return fmt.Errorf("write rdb header to slave failed: %v", err)
+	}
+	if _, err := io.Copy(slave.conn, rdbFile); err != nil {
+		return fmt.Errorf("write rdb file to slave failed: %v", err)
+	}
+
+	// 发送 RDB 期间继续有写命令追加到 backlog；快照 offset 之后的字节全部补发。
+	server.masterStatus.mu.RLock()
+	backlogObj := server.masterStatus.backlog
+	backlog, currentOffset := backlogObj.getSnapshot()
+	beginOffset := backlogObj.beginOffset
+	server.masterStatus.mu.RUnlock()
+	if startOffset < beginOffset || startOffset > currentOffset {
+		return fmt.Errorf("backlog trimmed during full sync: start=%d begin=%d current=%d",
+			startOffset, beginOffset, currentOffset)
+	}
+	if _, err := slave.conn.Write(backlog[startOffset-beginOffset:]); err != nil {
+		return fmt.Errorf("full resync write backlog to slave failed: %v", err)
+	}
+	if f, ok := slave.conn.(interface{ Flush() error }); ok {
+		if err := f.Flush(); err != nil {
+			return fmt.Errorf("flush full resync payload to slave failed: %v", err)
+		}
+	}
+	server.setSlaveOnline(slave, currentOffset)
+	return nil
+}
+
+// trimBacklog 按 FIFO 裁剪复制积压缓冲，控制内存上限。
+// 用拷贝生成新切片而不是原地 reslice：正在发送/部分同步的旧切片仍指向旧数组，
+// 不会被后续 append 覆盖。
+func (server *Server) trimBacklog() {
+	if server.masterStatus == nil {
+		return
+	}
+	server.masterStatus.mu.Lock()
+	defer server.masterStatus.mu.Unlock()
+	if server.masterStatus.fullSyncing > 0 {
+		return
+	}
+	backlog := server.masterStatus.backlog
+	if backlog == nil || len(backlog.buf) <= maxBacklogSize {
+		return
+	}
+	excess := len(backlog.buf) - maxBacklogSize
+	newBuf := make([]byte, maxBacklogSize)
+	copy(newBuf, backlog.buf[excess:])
+	backlog.buf = newBuf
+	backlog.beginOffset += int64(excess)
 }
 
 func (server *Server) execReplConf(c redis.Connection, args [][]byte) redis.Reply {
@@ -595,7 +735,9 @@ func (server *Server) setSlaveOnline(slave *slaveClient, currentOffset int64) {
 
 var pingBytes = protocol.MakeMultiBulkReply(utils.ToCmdLine("ping")).ToBytes()
 
-const maxBacklogSize = 10 * 1024 * 1024 // 10MB
+// maxBacklogSize 是复制积压缓冲上限。超过后按 FIFO 裁剪最旧字节（copy-on-trim，
+// 保证正在发送的旧切片不被覆盖）。太大浪费内存，太小会让落后的副本掉出窗口。
+const maxBacklogSize = 64 * 1024 * 1024 // 64MB
 
 func (server *Server) masterCron() {
 	server.masterStatus.mu.Lock()
@@ -603,7 +745,7 @@ func (server *Server) masterCron() {
 		server.masterStatus.mu.Unlock()
 		return
 	}
-	sendPing := server.masterStatus.bgSaveState == bgSaveFinish
+	sendPing := server.masterStatus.aofListener != nil
 	server.masterStatus.mu.Unlock()
 	if sendPing && server.persister != nil {
 		// 心跳必须经 listener 走 pausingAof 临界区追加，保证 backlog 重写期间

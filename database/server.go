@@ -648,7 +648,7 @@ func (server *Server) startReplCron() {
 						logger.Error("send replication ack failed: " + err.Error())
 					}
 				}
-				mdb.checkBacklogRewrite()
+				mdb.trimBacklog()
 			}
 		}
 	}(server)
