@@ -423,11 +423,19 @@ func (server *Server) masterSendUpdatesToSlave() error {
 			continue
 		}
 		slaveBeginOffset := slave.sentOffset - beginOffset
-		if slaveBeginOffset < 0 {
-			slaveBeginOffset = 0
+		if slaveBeginOffset < 0 || slaveBeginOffset > int64(len(backlog)) {
+			// 副本需要的起点已不在当前 backlog 里（例如 backlog 重写后副本还落后于
+			// 新 beginOffset）。不能默默从 0 或末尾开始发，否则副本会丢命令或
+			// 从命令中间开始解析；断开让它重连走全量同步更安全。
+			logger.Errorf("slave %s backlog offset out of range: sent=%d begin=%d current=%d len=%d, disconnect",
+				slave.conn.Name(), slave.sentOffset, beginOffset, currentOffset, len(backlog))
+			slave.sendMu.Unlock()
+			server.removeSlave(slave)
+			continue
 		}
-		if slaveBeginOffset > int64(len(backlog)) {
-			slaveBeginOffset = int64(len(backlog))
+		if slaveBeginOffset < int64(len(backlog)) && backlog[slaveBeginOffset] != '*' {
+			logger.Errorf("replication stream misaligned: slave=%s sent=%d begin=%d current=%d len=%d first=%q",
+				slave.conn.Name(), slave.sentOffset, beginOffset, currentOffset, len(backlog), backlog[slaveBeginOffset])
 		}
 		setConnWriteDeadline(slave.conn, replUpdateWriteTimeout)
 		_, err := slave.conn.Write(backlog[slaveBeginOffset:])

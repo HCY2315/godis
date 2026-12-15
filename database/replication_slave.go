@@ -126,6 +126,8 @@ func (repl *slaveStatus) stopSlaveWithMutex() {
 func (repl *slaveStatus) close() error {
 	repl.mutex.Lock()
 	defer repl.mutex.Unlock()
+	repl.masterHost = ""
+	repl.masterPort = 0
 	repl.stopSlaveWithMutex()
 	return nil
 }
@@ -472,12 +474,7 @@ func (server *Server) receiveAOF(ctx context.Context, configVersion int32) error
 
 func (server *Server) slaveCron() {
 	repl := server.slaveStatus
-	if repl.masterHost == "" {
-		return
-	}
 	if repl.masterConn == nil {
-		// 连接已断开（setupMaster 正在后台重试时会竞争，这里兜底触发重连）。
-		_ = server.reconnectWithMaster()
 		return
 	}
 
