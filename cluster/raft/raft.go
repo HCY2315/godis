@@ -17,6 +17,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/hashicorp/raft"
@@ -37,6 +38,7 @@ type Node struct {
 
 // watcher —— 命名含义：leader 观察者，用于主节点故障时触发 failover。
 type watcher struct {
+	mu            sync.Mutex
 	watch         func(*FSM)
 	currentMaster string
 	onFailover    func(newMaster string)
@@ -122,6 +124,13 @@ func StartNode(cfg *RaftConfig) (*Node, error) {
 		transport:     transport,
 	}
 	node.setupWatch()
+	// 把 FSM 变更回调接到 watcher：故障转移事件提交后（尤其是旧主重连回放日志时）
+	// 需要真正调用 onFailover 让旧主执行 slaveof 切换为副本。
+	node.FSM.changed = func(f *FSM) {
+		if node.watcher.watch != nil {
+			node.watcher.watch(f)
+		}
+	}
 	return node, nil
 }
 
@@ -221,12 +230,17 @@ func (node *Node) Propose(event *LogEntry) (uint64, error) {
 // setupWatch will be called after any changes of FSM within lock.
 func (node *Node) setupWatch() {
 	node.watcher.watch = func(f *FSM) {
+		// 调用方（FSM.Apply/Restore）已持有 FSM 锁，这里只做内存读取。
 		newMaster := f.SlaveMasters[node.Self()]
-		if newMaster != node.watcher.currentMaster {
+		node.watcher.mu.Lock()
+		changed := newMaster != node.watcher.currentMaster
+		if changed {
 			node.watcher.currentMaster = newMaster
-			if node.watcher.onFailover != nil {
-				node.watcher.onFailover(newMaster)
-			}
+		}
+		cb := node.watcher.onFailover
+		node.watcher.mu.Unlock()
+		if changed && cb != nil {
+			cb(newMaster)
 		}
 	}
 }
@@ -234,8 +248,10 @@ func (node *Node) setupWatch() {
 // SetOnFailover sets onFailover callback
 // After a failover, onFailover will receive the new master
 func (node *Node) SetOnFailover(fn func(newMaster string)) {
+	node.watcher.mu.Lock()
 	node.watcher.currentMaster = node.FSM.GetMaster(node.Self())
 	node.watcher.onFailover = fn
+	node.watcher.mu.Unlock()
 }
 
 // NumServers 返回当前 raft 配置中的 voter 数量。
